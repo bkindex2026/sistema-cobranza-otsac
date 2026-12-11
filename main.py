@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from database import engine, Base, SessionLocal, get_db
 from models import Usuario, Cartera, Deudor, Gestion, AuditLog, RolEnum
 from schemas import (
-    UsuarioCreate, UsuarioOut,
+    UsuarioCreate, UsuarioOut, UsuarioRolUpdate, UsuarioPasswordReset,
     CarteraCreate, CarteraOut,
     DeudorOut, AsignarDeudorRequest,
     GestionCreate, GestionOut,
@@ -23,7 +23,9 @@ from auth import (
 
 Base.metadata.create_all(bind=engine)
 
-app = FastAPI(title="BI System OTSAC - Neon Edition", version="2.0.1")
+app = FastAPI(title="BI System OTSAC - Neon Edition", version="2.1.0")
+
+MASTER_ADMIN_EMAIL = "vtiburcioaliaga@gmail.com"
 
 # ------------------------------------------------------------------------------
 # SEED INICIAL AUTOMÁTICO: CREACIÓN DEL PRIMER ADMINISTRADOR SI DB ESTÁ VACÍA
@@ -33,14 +35,15 @@ def crear_admin_inicial():
     db = SessionLocal()
     try:
         if db.query(Usuario).count() == 0:
-            admin_email = os.getenv("ADMIN_EMAIL", "admin@otsac.pe")
+            admin_email = os.getenv("ADMIN_EMAIL", MASTER_ADMIN_EMAIL)
             admin_pass = os.getenv("ADMIN_PASSWORD", "Admin2026*")
             admin = Usuario(
                 nombre="Administrador Principal",
                 email=admin_email,
                 password_hash=get_password_hash(admin_pass),
                 rol=RolEnum.ADMINISTRADOR,
-                supervisor_id=None
+                supervisor_id=None,
+                activo=True
             )
             db.add(admin)
             db.commit()
@@ -65,9 +68,12 @@ CATALOGO_OTSAC = {
 }
 
 def registrar_auditoria(db: Session, usuario_id: int, accion: str, detalle: str):
-    log = AuditLog(usuario_id=usuario_id, accion=accion, detalle=detalle)
-    db.add(log)
-    db.commit()
+    try:
+        log = AuditLog(usuario_id=usuario_id, accion=accion, detalle=detalle)
+        db.add(log)
+        db.commit()
+    except Exception:
+        db.rollback()
 
 def limpiar_monto(val) -> float:
     if pd.isna(val) or val is None:
@@ -77,6 +83,34 @@ def limpiar_monto(val) -> float:
         return float(s)
     except ValueError:
         return 0.0
+
+def serializar_usuario(u: Usuario, db: Session) -> dict:
+    carteras_nombres = []
+    if u.rol == RolEnum.SUPERVISOR:
+        carteras_nombres = [c.nombre_cartera for c in u.carteras_cargo]
+    elif u.rol == RolEnum.GESTOR:
+        rows = (
+            db.query(Cartera.nombre_cartera)
+            .join(Deudor, Deudor.cartera_id == Cartera.id)
+            .filter(Deudor.gestor_id == u.id)
+            .distinct()
+            .all()
+        )
+        carteras_nombres = [r[0] for r in rows]
+    return {
+        "id": u.id,
+        "nombre": u.nombre,
+        "email": u.email,
+        "rol": u.rol,
+        "supervisor_id": u.supervisor_id,
+        "activo": bool(getattr(u, "activo", True)),
+        "carteras": carteras_nombres
+    }
+
+def es_cuenta_maestra(u: Usuario) -> bool:
+    admin_env = os.getenv("ADMIN_EMAIL", MASTER_ADMIN_EMAIL).lower().strip()
+    email_u = (u.email or "").lower().strip()
+    return email_u in (MASTER_ADMIN_EMAIL, admin_env)
 
 # ------------------------------------------------------------------------------
 # SERVIR INTERFAZ WEB PRINCIPAL (index.html)
@@ -96,7 +130,9 @@ def login(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depend
     usuario = db.query(Usuario).filter(Usuario.email == form_data.username).first()
     if not usuario or not verify_password(form_data.password, usuario.password_hash):
         raise HTTPException(status_code=400, detail="Correo o contraseña incorrectos.")
-    
+    if not getattr(usuario, "activo", True):
+        raise HTTPException(status_code=403, detail="Usuario inactivo. Contacte al Administrador.")
+
     access_token = create_access_token(
         data={"user_id": usuario.id, "email": usuario.email, "rol": usuario.rol.value}
     )
@@ -116,16 +152,23 @@ def obtener_catalogo(current_user: Usuario = Depends(get_current_user)):
     return CATALOGO_OTSAC
 
 # ------------------------------------------------------------------------------
-# USUARIOS Y JERARQUÍA (GET, POST, PUT)
+# USUARIOS Y JERARQUÍA (GET, POST, PUT - OPCIÓN B)
 # ------------------------------------------------------------------------------
 @app.get("/usuarios", response_model=List[UsuarioOut])
 def listar_usuarios(current_user: Usuario = Depends(get_current_user), db: Session = Depends(get_db)):
     if current_user.rol == RolEnum.ADMINISTRADOR:
-        return db.query(Usuario).all()
+        usuarios = db.query(Usuario).order_by(Usuario.id.asc()).all()
+        return [serializar_usuario(u, db) for u in usuarios]
     elif current_user.rol == RolEnum.SUPERVISOR:
-        return db.query(Usuario).filter(Usuario.supervisor_id == current_user.id).all()
+        gestores = (
+            db.query(Usuario)
+            .filter(Usuario.rol == RolEnum.GESTOR, Usuario.supervisor_id == current_user.id)
+            .order_by(Usuario.id.asc())
+            .all()
+        )
+        return [serializar_usuario(u, db) for u in gestores]
     else:
-        return [current_user]
+        return [serializar_usuario(current_user, db)]
 
 @app.post("/usuarios", response_model=UsuarioOut, status_code=status.HTTP_201_CREATED)
 def crear_usuario(
@@ -137,19 +180,20 @@ def crear_usuario(
         raise HTTPException(status_code=403, detail="Solo el Administrador crea usuarios.")
     if db.query(Usuario).filter(Usuario.email == usuario_in.email).first():
         raise HTTPException(status_code=400, detail="El correo ya está registrado.")
-    
+
     nuevo = Usuario(
         nombre=usuario_in.nombre,
         email=usuario_in.email,
         password_hash=get_password_hash(usuario_in.password),
         rol=usuario_in.rol,
-        supervisor_id=usuario_in.supervisor_id
+        supervisor_id=usuario_in.supervisor_id,
+        activo=True
     )
     db.add(nuevo)
     db.commit()
     db.refresh(nuevo)
     registrar_auditoria(db, current_user.id, "CREAR_USUARIO", f"Usuario {nuevo.id} ({nuevo.rol.value}).")
-    return nuevo
+    return serializar_usuario(nuevo, db)
 
 @app.put("/usuarios/{gestor_id}/asignar-supervisor/{supervisor_id}", response_model=UsuarioOut)
 def asignar_gestor_a_supervisor(
@@ -168,7 +212,80 @@ def asignar_gestor_a_supervisor(
     db.commit()
     db.refresh(gestor)
     registrar_auditoria(db, current_user.id, "ASIGNAR_EQUIPO", f"Gestor {gestor.id} -> Supervisor {supervisor.id}.")
-    return gestor
+    return serializar_usuario(gestor, db)
+
+@app.put("/usuarios/{usuario_id}/rol", response_model=UsuarioOut)
+def actualizar_rol_usuario(
+    usuario_id: int,
+    payload: UsuarioRolUpdate,
+    current_user: Usuario = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    if current_user.rol != RolEnum.ADMINISTRADOR:
+        raise HTTPException(status_code=403, detail="Solo el Administrador puede cambiar roles.")
+    target = db.query(Usuario).filter(Usuario.id == usuario_id).first()
+    if not target:
+        raise HTTPException(status_code=404, detail="Usuario no encontrado.")
+    if es_cuenta_maestra(target) or target.id == current_user.id:
+        raise HTTPException(status_code=400, detail="No se puede modificar el rol de la cuenta maestra o propia.")
+
+    target.rol = payload.rol
+    if payload.rol != RolEnum.GESTOR:
+        target.supervisor_id = None
+    db.commit()
+    db.refresh(target)
+    registrar_auditoria(db, current_user.id, "CAMBIO_ROL", f"Usuario {target.id} -> {payload.rol.value}.")
+    return serializar_usuario(target, db)
+
+@app.put("/usuarios/{usuario_id}/estado", response_model=UsuarioOut)
+def alternar_estado_usuario(
+    usuario_id: int,
+    current_user: Usuario = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    target = db.query(Usuario).filter(Usuario.id == usuario_id).first()
+    if not target:
+        raise HTTPException(status_code=404, detail="Usuario no encontrado.")
+
+    if current_user.rol == RolEnum.ADMINISTRADOR:
+        if es_cuenta_maestra(target) or target.id == current_user.id:
+            raise HTTPException(status_code=400, detail="No se puede desactivar la cuenta maestra o propia.")
+    elif current_user.rol == RolEnum.SUPERVISOR:
+        if target.rol != RolEnum.GESTOR or target.supervisor_id != current_user.id:
+            raise HTTPException(status_code=403, detail="Solo puede activar/desactivar gestores de su equipo.")
+    else:
+        raise HTTPException(status_code=403, detail="Acceso denegado.")
+
+    target.activo = not bool(getattr(target, "activo", True))
+    db.commit()
+    db.refresh(target)
+    estado_txt = "ACTIVO" if target.activo else "INACTIVO"
+    registrar_auditoria(db, current_user.id, "CAMBIO_ESTADO", f"Usuario {target.id} -> {estado_txt}.")
+    return serializar_usuario(target, db)
+
+@app.put("/usuarios/{usuario_id}/reset-password", response_model=dict)
+def resetear_password_usuario(
+    usuario_id: int,
+    payload: UsuarioPasswordReset,
+    current_user: Usuario = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    target = db.query(Usuario).filter(Usuario.id == usuario_id).first()
+    if not target:
+        raise HTTPException(status_code=404, detail="Usuario no encontrado.")
+
+    if current_user.rol == RolEnum.ADMINISTRADOR:
+        pass
+    elif current_user.rol == RolEnum.SUPERVISOR:
+        if target.rol != RolEnum.GESTOR or target.supervisor_id != current_user.id:
+            raise HTTPException(status_code=403, detail="Solo puede cambiar la clave de gestores de su equipo.")
+    else:
+        raise HTTPException(status_code=403, detail="Acceso denegado.")
+
+    target.password_hash = get_password_hash(payload.new_password)
+    db.commit()
+    registrar_auditoria(db, current_user.id, "RESET_PASSWORD", f"Clave actualizada para Usuario {target.id}.")
+    return {"status": "ok", "message": f"Contraseña actualizada para {target.nombre}."}
 
 # ------------------------------------------------------------------------------
 # CARTERAS (GET y POST)

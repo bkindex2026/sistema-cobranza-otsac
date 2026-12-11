@@ -1,6 +1,6 @@
 import enum
 from datetime import datetime
-from sqlalchemy import Column, Integer, String, Numeric, DateTime, ForeignKey, Enum as SQLEnum, Text
+from sqlalchemy import Column, Integer, String, Numeric, DateTime, ForeignKey, Enum as SQLEnum, Text, Boolean
 from sqlalchemy.orm import relationship
 from database import Base
 
@@ -18,6 +18,7 @@ class Usuario(Base):
     password_hash = Column(String(255), nullable=False)
     rol = Column(SQLEnum(RolEnum), nullable=False, default=RolEnum.GESTOR)
     supervisor_id = Column(Integer, ForeignKey("usuarios.id"), nullable=True)
+    activo = Column(Boolean, nullable=False, default=True)
 
     subordinados = relationship("Usuario", backref="supervisor", remote_side=[id])
     carteras_cargo = relationship("Cartera", back_populates="supervisor")

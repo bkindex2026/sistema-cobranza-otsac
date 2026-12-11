@@ -1,5 +1,5 @@
-from pydantic import BaseModel, EmailStr
-from typing import Optional
+from pydantic import BaseModel, EmailStr, Field
+from typing import Optional, List
 from datetime import datetime
 from decimal import Decimal
 from models import RolEnum
@@ -16,12 +16,20 @@ class UsuarioCreate(BaseModel):
     rol: RolEnum
     supervisor_id: Optional[int] = None
 
+class UsuarioRolUpdate(BaseModel):
+    rol: RolEnum
+
+class UsuarioPasswordReset(BaseModel):
+    new_password: str = Field(..., min_length=6)
+
 class UsuarioOut(BaseModel):
     id: int
     nombre: str
     email: EmailStr
     rol: RolEnum
     supervisor_id: Optional[int] = None
+    activo: bool = True
+    carteras: List[str] = []
 
     class Config:
         from_attributes = True

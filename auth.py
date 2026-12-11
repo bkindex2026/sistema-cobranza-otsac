@@ -45,8 +45,13 @@ def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(
         token_data = TokenData(user_id=user_id, email=email, rol=RolEnum(rol))
     except JWTError:
         raise credentials_exception
-    
+
     usuario = db.query(Usuario).filter(Usuario.id == token_data.user_id).first()
     if usuario is None:
         raise credentials_exception
+    if not getattr(usuario, "activo", True):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Usuario inactivo. Contacte al Administrador."
+        )
     return usuario
