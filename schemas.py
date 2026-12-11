@@ -49,6 +49,43 @@ class CarteraOut(BaseModel):
     class Config:
         from_attributes = True
 
+class DeudaDetalleOut(BaseModel):
+    id: int
+    deudor_id: int
+    cartera_id: int
+    ruc: str
+    periodo: str
+    fondo_original: Decimal
+    afp_original: Decimal
+    monto_original: Decimal
+    pagado_fondo: Decimal
+    pagado_afp: Decimal
+    pagado_total: Decimal
+    ga_pagado_monto: Decimal
+    ga_pagado_flag: bool
+    estado_mes: str
+    fecha_ultima_actualizacion: Optional[datetime] = None
+
+    class Config:
+        from_attributes = True
+
+class CambioEstadoMesRequest(BaseModel):
+    estado_mes: str
+
+class ScoringEmpresaOut(BaseModel):
+    deudor_id: int
+    ruc: str
+    nombre: str
+    clase_scoring: str
+    etiqueta_scoring: str
+    porcentaje_cumplimiento: float
+    meses_totales: int
+    meses_pagados: int
+    meses_en_deuda: int
+    meses_parciales: int
+    meses_con_ga: int
+    periodos: List[DeudaDetalleOut] = []
+
 class DeudorOut(BaseModel):
     id: int
     cartera_id: int
@@ -110,3 +147,8 @@ class ReporteFiltroRequest(BaseModel):
     puesto_ranking: Optional[str] = None
     gestor_id: Optional[int] = None
     cartera_id: Optional[int] = None
+
+class HistorialFiltroRequest(BaseModel):
+    cartera_id: Optional[int] = None
+    ruc: Optional[str] = None
+    estado_mes: Optional[str] = None

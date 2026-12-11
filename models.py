@@ -51,12 +51,83 @@ class Deudor(Base):
     ga_total_pendiente = Column(Numeric(12, 2), nullable=False, default=0.00)
     puesto_ranking = Column(String(50), nullable=False, default="MASIVA")
     tramo_mora = Column(String(50), nullable=False, default="CORRIENTE")
-    telefonos = Column(Text, nullable=True)  # Lista separada por comas desde AFPNET
+    telefonos = Column(Text, nullable=True)
     contactabilidad = Column(String(50), nullable=False, default="NO CONTACTADO")
 
     cartera = relationship("Cartera", back_populates="deudores")
     gestor = relationship("Usuario", back_populates="deudores_asignados")
     gestiones = relationship("Gestion", back_populates="deudor", cascade="all, delete-orphan")
+    periodos_detalle = relationship("DeudaDetalle", back_populates="deudor", cascade="all, delete-orphan")
+    historial_cortes = relationship("DeudaHistorial", back_populates="deudor", cascade="all, delete-orphan")
+
+class DeudaDetalle(Base):
+    __tablename__ = "deudas_detalle"
+
+    id = Column(Integer, primary_key=True, index=True)
+    deudor_id = Column(Integer, ForeignKey("deudores.id"), index=True, nullable=False)
+    cartera_id = Column(Integer, ForeignKey("carteras.id"), index=True, nullable=False)
+    ruc = Column(String(20), index=True, nullable=False)
+    periodo = Column(String(30), index=True, nullable=False)
+    fondo_original = Column(Numeric(12, 2), nullable=False, default=0.00)
+    afp_original = Column(Numeric(12, 2), nullable=False, default=0.00)
+    monto_original = Column(Numeric(12, 2), nullable=False, default=0.00)
+    pagado_fondo = Column(Numeric(12, 2), nullable=False, default=0.00)
+    pagado_afp = Column(Numeric(12, 2), nullable=False, default=0.00)
+    pagado_total = Column(Numeric(12, 2), nullable=False, default=0.00)
+    ga_pagado_monto = Column(Numeric(12, 2), nullable=False, default=0.00)
+    ga_pagado_flag = Column(Boolean, nullable=False, default=False)
+    estado_mes = Column(String(30), nullable=False, default="DEUDA")
+    fecha_ultima_actualizacion = Column(DateTime, default=datetime.utcnow)
+
+    deudor = relationship("Deudor", back_populates="periodos_detalle")
+
+class PagoAFPRegistrado(Base):
+    __tablename__ = "pagos_afp_registrados"
+
+    id = Column(Integer, primary_key=True, index=True)
+    llave_unica = Column(String(200), unique=True, index=True, nullable=False)
+    deudor_id = Column(Integer, ForeignKey("deudores.id"), nullable=False)
+    cartera_id = Column(Integer, ForeignKey("carteras.id"), nullable=False)
+    ruc = Column(String(20), index=True, nullable=False)
+    periodo = Column(String(30), nullable=False)
+    num_planilla = Column(String(80), nullable=False)
+    num_ticket = Column(String(80), nullable=False)
+    fecha_pago = Column(String(50), nullable=True)
+    monto_fondo = Column(Numeric(12, 2), nullable=False, default=0.00)
+    monto_afp = Column(Numeric(12, 2), nullable=False, default=0.00)
+    monto_total = Column(Numeric(12, 2), nullable=False, default=0.00)
+    fecha_registro = Column(DateTime, default=datetime.utcnow)
+
+class PagoGARegistrado(Base):
+    __tablename__ = "pagos_ga_registrados"
+
+    id = Column(Integer, primary_key=True, index=True)
+    llave_unica = Column(String(200), unique=True, index=True, nullable=False)
+    deudor_id = Column(Integer, ForeignKey("deudores.id"), nullable=False)
+    cartera_id = Column(Integer, ForeignKey("carteras.id"), nullable=False)
+    ruc = Column(String(20), index=True, nullable=False)
+    periodo = Column(String(30), nullable=False)
+    monto_ga = Column(Numeric(12, 2), nullable=False, default=0.00)
+    fecha_pago = Column(String(50), nullable=True)
+    fecha_registro = Column(DateTime, default=datetime.utcnow)
+
+class DeudaHistorial(Base):
+    __tablename__ = "deudas_historial"
+
+    id = Column(Integer, primary_key=True, index=True)
+    deudor_id = Column(Integer, ForeignKey("deudores.id"), index=True, nullable=False)
+    cartera_id = Column(Integer, ForeignKey("carteras.id"), index=True, nullable=False)
+    ruc = Column(String(20), index=True, nullable=False)
+    periodo = Column(String(30), nullable=False)
+    tipo_evento = Column(String(40), nullable=False)
+    fondo_deuda = Column(Numeric(12, 2), nullable=False, default=0.00)
+    afp_deuda = Column(Numeric(12, 2), nullable=False, default=0.00)
+    pagado_afp_acum = Column(Numeric(12, 2), nullable=False, default=0.00)
+    ga_pagado_acum = Column(Numeric(12, 2), nullable=False, default=0.00)
+    estado_mes = Column(String(30), nullable=False)
+    fecha_evento = Column(DateTime, default=datetime.utcnow)
+
+    deudor = relationship("Deudor", back_populates="historial_cortes")
 
 class Gestion(Base):
     __tablename__ = "gestiones"
@@ -75,7 +146,6 @@ class Gestion(Base):
     canal = Column(String(50), nullable=False, default="Llamada")
     telefono_marcado = Column(String(30), nullable=True)
 
-    # Campos reservados para integraciones futuras (SMS y VoIP)
     sms_texto = Column(Text, nullable=True)
     sms_id = Column(String(100), nullable=True)
     call_audio_url = Column(String(500), nullable=True)

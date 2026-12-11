@@ -34,7 +34,7 @@
                 <nav class="space-y-2" id="nav-menu">
                     <button onclick="showTab('tab-cartera')" class="nav-btn w-full text-left p-4 rounded-2xl font-black uppercase text-xs bg-blue-600 text-white">Cartera y Gestión</button>
                     <button id="btn-nav-carga" onclick="showTab('tab-carga')" class="nav-btn w-full text-left p-4 rounded-2xl font-black uppercase text-xs hover:bg-slate-800 hidden">Motores de Carga</button>
-                    <button id="btn-nav-reportes" onclick="showTab('tab-reportes')" class="nav-btn w-full text-left p-4 rounded-2xl font-black uppercase text-xs hover:bg-slate-800 hidden">Reportes (5 Filtros)</button>
+                    <button id="btn-nav-reportes" onclick="showTab('tab-reportes')" class="nav-btn w-full text-left p-4 rounded-2xl font-black uppercase text-xs hover:bg-slate-800 hidden">Reportes e Historial</button>
                     <button id="btn-nav-auditoria" onclick="showTab('tab-auditoria')" class="nav-btn w-full text-left p-4 rounded-2xl font-black uppercase text-xs hover:bg-slate-800 hidden">Auditoría Llamadas</button>
                     <button id="btn-nav-equipo-sup" onclick="showTab('tab-equipo-sup')" class="nav-btn w-full text-left p-4 rounded-2xl font-black uppercase text-xs hover:bg-slate-800 hidden">Mi Equipo (Gestores)</button>
                     <button id="btn-nav-admin" onclick="showTab('tab-admin')" class="nav-btn w-full text-left p-4 rounded-2xl font-black uppercase text-xs hover:bg-slate-800 hidden">Equipos y Carteras</button>
@@ -51,7 +51,7 @@
                 <div class="flex justify-between items-center">
                     <div>
                         <h2 class="text-3xl font-black uppercase text-slate-800 tracking-tighter">Monitor de Cartera</h2>
-                        <p class="text-slate-400 text-xs font-bold uppercase">Empresas Asignadas y Gestión Operativa</p>
+                        <p class="text-slate-400 text-xs font-bold uppercase">Empresas Asignadas, Desglose Mensual y Scoring</p>
                     </div>
                     <div class="flex gap-3">
                         <select id="filtro-cartera-select" onchange="cargarDeudores()" class="p-3 bg-white border border-slate-200 rounded-xl font-bold text-xs"></select>
@@ -76,16 +76,47 @@
                 </div>
 
                 <div id="ficha-deudor-box" class="hidden space-y-6">
-                    <button onclick="cerrarFicha()" class="text-blue-600 font-black uppercase text-xs">← Volver al listado</button>
+                    <div class="flex justify-between items-center">
+                        <button onclick="cerrarFicha()" class="text-blue-600 font-black uppercase text-xs">← Volver al listado</button>
+                        <button id="btn-descargar-hist-empresa" onclick="descargarHistorialEmpresaActual()" class="hidden px-4 py-2 bg-emerald-600 text-white rounded-xl text-[10px] font-black uppercase hover:bg-emerald-700">Descargar Historial Empresa (.xlsx)</button>
+                    </div>
+
                     <div class="grid grid-cols-12 gap-6">
                         <div class="col-span-7 space-y-6">
                             <div class="bg-white p-8 rounded-[2rem] shadow-sm border border-slate-100">
-                                <span id="ficha-ranking" class="px-3 py-1 rounded-lg text-[10px] font-black uppercase bg-blue-100 text-blue-600"></span>
+                                <div class="flex flex-wrap items-center gap-2">
+                                    <span id="ficha-ranking" class="px-3 py-1 rounded-lg text-[10px] font-black uppercase bg-blue-100 text-blue-600"></span>
+                                    <span id="ficha-scoring-badge" class="px-3 py-1 rounded-lg text-[10px] font-black uppercase bg-slate-100 text-slate-700">Cargando scoring...</span>
+                                    <span id="ficha-ga-badge" class="hidden px-3 py-1 rounded-lg text-[10px] font-black uppercase bg-emerald-100 text-emerald-700"></span>
+                                </div>
                                 <h3 id="ficha-nombre" class="text-2xl font-black text-slate-800 uppercase mt-2"></h3>
                                 <p id="ficha-ruc" class="text-xs font-bold text-slate-400 mt-1"></p>
+                                <p id="ficha-scoring-resumen" class="text-xs font-bold text-slate-500 mt-2"></p>
                                 <div class="grid grid-cols-2 gap-4 mt-6 pt-6 border-t border-slate-100">
-                                    <div><p class="text-[10px] text-slate-400 uppercase font-black">Deuda Total AFP</p><p id="ficha-deuda" class="text-xl font-black text-slate-800"></p></div>
+                                    <div><p class="text-[10px] text-slate-400 uppercase font-black">Deuda Activa AFP</p><p id="ficha-deuda" class="text-xl font-black text-slate-800"></p></div>
                                     <div><p class="text-[10px] text-slate-400 uppercase font-black">Honorarios GA</p><p id="ficha-ga" class="text-xl font-black text-blue-600"></p></div>
+                                </div>
+                            </div>
+
+                            <!-- DESGLOSE MENSUAL DE PERIODOS Y CONCILIACIÓN -->
+                            <div class="bg-white p-6 rounded-[2rem] shadow-sm border border-slate-100 space-y-4">
+                                <div class="flex justify-between items-center">
+                                    <h4 class="text-xs font-black uppercase tracking-widest text-slate-800">Desglose de Periodos (Deuda / Pagos AFP / GA)</h4>
+                                </div>
+                                <div class="overflow-x-auto">
+                                    <table class="w-full text-left text-xs">
+                                        <thead class="bg-slate-50 text-slate-400 uppercase text-[10px] font-black">
+                                            <tr>
+                                                <th class="p-3">Periodo</th>
+                                                <th class="p-3 text-right">Fondo</th>
+                                                <th class="p-3 text-right">AFP</th>
+                                                <th class="p-3 text-right">Pagado AFP</th>
+                                                <th class="p-3 text-right">GA Pagado</th>
+                                                <th class="p-3">Estado</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody id="ficha-periodos-body" class="divide-y divide-slate-100 font-bold"></tbody>
+                                    </table>
                                 </div>
                             </div>
 
@@ -118,11 +149,11 @@
                 </div>
             </section>
 
-            <!-- TAB 2: MOTORES DE CARGA TURBO -->
+            <!-- TAB 2: MOTORES DE CARGA TURBO Y PAGOS ACUMULATIVOS -->
             <section id="tab-carga" class="tab-section hidden space-y-6">
-                <h2 class="text-3xl font-black uppercase text-slate-800 tracking-tighter">Motores de Carga Masiva</h2>
+                <h2 class="text-3xl font-black uppercase text-slate-800 tracking-tighter">Motores de Carga Masiva y Conciliación</h2>
                 <div class="bg-white p-6 rounded-[2rem] border border-slate-100 flex items-center gap-4">
-                    <label class="text-xs font-black uppercase">Seleccione Cartera Destino:</label>
+                    <label class="text-xs font-black uppercase">Seleccione Cartera Destino (Para Cargas 1 a 4):</label>
                     <select id="carga-cartera-id" class="p-3 bg-slate-50 border rounded-xl text-xs font-bold"></select>
                 </div>
                 <div class="grid grid-cols-2 gap-6">
@@ -132,7 +163,8 @@
                         <button onclick="subirArchivo('padron', 'file-padron', this)" class="px-6 py-3 bg-slate-800 text-white rounded-xl text-xs font-black uppercase">Subir Padrón</button>
                     </div>
                     <div class="bg-white p-8 rounded-[2rem] border border-slate-100 space-y-3">
-                        <h4 class="font-black uppercase text-sm text-blue-600">2. Deuda y Cálculo GA (RUC, _, Deuda1, Deuda2)</h4>
+                        <h4 class="font-black uppercase text-sm text-blue-600">2. Deuda por Periodos (RUC, Periodo, FONDO, AFP)</h4>
+                        <p class="text-[11px] text-slate-400 font-bold">Concilia cortes anteriores del RUC en esta cartera y conserva historial.</p>
                         <input type="file" id="file-deuda" accept=".csv,.xlsx" class="text-xs">
                         <button onclick="subirArchivo('deuda', 'file-deuda', this)" class="px-6 py-3 bg-slate-800 text-white rounded-xl text-xs font-black uppercase">Subir Deuda</button>
                     </div>
@@ -146,10 +178,22 @@
                         <input type="file" id="file-masiva" accept=".csv,.xlsx" class="text-xs">
                         <button onclick="subirArchivo('masiva', 'file-masiva', this)" class="px-6 py-3 bg-slate-800 text-white rounded-xl text-xs font-black uppercase">Subir Gestiones</button>
                     </div>
+                    <div class="bg-emerald-50 p-8 rounded-[2rem] border border-emerald-200 space-y-3">
+                        <h4 class="font-black uppercase text-sm text-emerald-700">5. Pagos AFP Acumulativos (Reporte Prima)</h4>
+                        <p class="text-[11px] text-emerald-700 font-bold">Lee Col D (Mes), F (RUC), P (Fondo), Q (AFP), S (Cartera). Descarta ya cargados y suma parciales.</p>
+                        <input type="file" id="file-pagos-afp" accept=".csv,.xlsx" class="text-xs">
+                        <button onclick="subirPagosAcumulativos('/cargas/pagos-afp', 'file-pagos-afp', 'Pagos AFP', this)" class="px-6 py-3 bg-emerald-700 text-white rounded-xl text-xs font-black uppercase">Subir Pagos AFP</button>
+                    </div>
+                    <div class="bg-amber-50 p-8 rounded-[2rem] border border-amber-200 space-y-3">
+                        <h4 class="font-black uppercase text-sm text-amber-800">6. Pagos Gastos Administrativos (GA Acumulativo)</h4>
+                        <p class="text-[11px] text-amber-800 font-bold">Columnas: A (RUC), B (Devengue), C (Cartera), D (Monto GA), E (Fecha). Activa PAGO CON GA.</p>
+                        <input type="file" id="file-pagos-ga" accept=".csv,.xlsx" class="text-xs">
+                        <button onclick="subirPagosAcumulativos('/cargas/pagos-ga', 'file-pagos-ga', 'Pagos GA', this)" class="px-6 py-3 bg-amber-700 text-white rounded-xl text-xs font-black uppercase">Subir Pagos GA</button>
+                    </div>
                 </div>
             </section>
 
-            <!-- TAB 3: MOTOR DE REPORTES CON 5 FILTROS COMBINABLES + CARTERA -->
+            <!-- TAB 3: MOTOR DE REPORTES CON 5 FILTROS COMBINABLES + HISTORIAL MENSUAL -->
             <section id="tab-reportes" class="tab-section hidden space-y-6">
                 <h2 class="text-3xl font-black uppercase text-slate-800 tracking-tighter">Generador de Informes Personalizados</h2>
                 <div class="bg-white p-8 rounded-[2rem] border border-slate-100 grid grid-cols-3 gap-4">
@@ -197,7 +241,38 @@
                         </select>
                     </div>
                 </div>
-                <button onclick="descargarReporteExcel()" class="px-8 py-4 bg-blue-600 text-white rounded-2xl font-black uppercase text-xs shadow-xl hover:bg-blue-700">Exportar Informe Combinado a Excel (.xlsx)</button>
+                <button onclick="descargarReporteExcel()" class="px-8 py-4 bg-blue-600 text-white rounded-2xl font-black uppercase text-xs shadow-xl hover:bg-blue-700">Exportar Informe de Gestiones a Excel (.xlsx)</button>
+
+                <!-- BLOQUE EXPORTACIÓN HISTORIAL DE MESES Y SCORING -->
+                <div class="bg-white p-8 rounded-[2rem] border border-slate-100 space-y-4">
+                    <div>
+                        <h3 class="text-lg font-black uppercase text-slate-800">Exportar Historial de Meses, Cortes y Scoring</h3>
+                        <p class="text-[10px] font-bold uppercase text-slate-400">Descarga 3 hojas: Estado por Periodo, Calificación Scoring A/B/C y Bitácora Histórica</p>
+                    </div>
+                    <div class="grid grid-cols-3 gap-4">
+                        <div>
+                            <label class="text-[10px] font-black uppercase text-slate-400">Cartera</label>
+                            <select id="hist-cartera" class="w-full p-3 bg-slate-50 border rounded-xl text-xs font-bold">
+                                <option value="">Todas las Carteras</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label class="text-[10px] font-black uppercase text-slate-400">RUC (Opcional)</label>
+                            <input type="text" id="hist-ruc" placeholder="Ej. 20512345678" class="w-full p-3 bg-slate-50 border rounded-xl text-xs font-bold">
+                        </div>
+                        <div>
+                            <label class="text-[10px] font-black uppercase text-slate-400">Estado del Mes</label>
+                            <select id="hist-estado" class="w-full p-3 bg-slate-50 border rounded-xl text-xs font-bold">
+                                <option value="">Todos los Estados</option>
+                                <option value="DEUDA">DEUDA</option>
+                                <option value="PAGADO PARCIAL">PAGADO PARCIAL</option>
+                                <option value="PAGADO">PAGADO</option>
+                                <option value="PAGO CON GA">PAGO CON GA</option>
+                            </select>
+                        </div>
+                    </div>
+                    <button onclick="descargarHistorialGeneral()" class="px-8 py-4 bg-emerald-600 text-white rounded-2xl font-black uppercase text-xs shadow-xl hover:bg-emerald-700">Exportar Historial de Meses y Scoring (.xlsx)</button>
+                </div>
             </section>
 
             <!-- TAB 4: AUDITORÍA DE LLAMADAS Y GESTIONES -->
@@ -326,7 +401,7 @@
             const t = document.getElementById('toast');
             t.textContent = msg;
             t.classList.remove('hidden');
-            setTimeout(() => t.classList.add('hidden'), 4500);
+            setTimeout(() => t.classList.add('hidden'), 5500);
         }
 
         async function apiFetch(url, options = {}) {
@@ -375,6 +450,7 @@
                 document.getElementById('btn-nav-reportes').classList.remove('hidden');
                 document.getElementById('btn-nav-auditoria').classList.remove('hidden');
                 document.getElementById('box-asignar-gestor').classList.remove('hidden');
+                document.getElementById('btn-descargar-hist-empresa').classList.remove('hidden');
             }
             if (USER_ROL === 'Supervisor') {
                 document.getElementById('btn-nav-equipo-sup').classList.remove('hidden');
@@ -416,13 +492,16 @@
             const s1 = document.getElementById('filtro-cartera-select');
             const s2 = document.getElementById('carga-cartera-id');
             const s3 = document.getElementById('rep-cartera');
+            const s4 = document.getElementById('hist-cartera');
             s1.innerHTML = '<option value="">Todas mis Carteras</option>';
             s2.innerHTML = '';
             s3.innerHTML = '<option value="">Todas las Carteras</option>';
+            s4.innerHTML = '<option value="">Todas las Carteras</option>';
             carteras.forEach(c => {
                 s1.innerHTML += `<option value="${c.id}">${c.nombre_cartera}</option>`;
                 s2.innerHTML += `<option value="${c.id}">${c.nombre_cartera}</option>`;
                 s3.innerHTML += `<option value="${c.id}">${c.nombre_cartera}</option>`;
+                s4.innerHTML += `<option value="${c.id}">${c.nombre_cartera}</option>`;
             });
         }
 
@@ -432,8 +511,6 @@
             const users = await res.json();
             const gestores = users.filter(u => u.rol === 'Gestor');
             const sups = users.filter(u => u.rol === 'Supervisor');
-            const supMap = {};
-            sups.forEach(s => { supMap[s.id] = s.nombre; });
 
             const selAsig = document.getElementById('select-gestor-asignar');
             const selRepG = document.getElementById('rep-gestor');
@@ -645,7 +722,7 @@
             });
         }
 
-        function abrirFichaPorIndice(idx) {
+        async function abrirFichaPorIndice(idx) {
             const d = LISTA_DEUDORES_CACHE[idx];
             if (!d) return;
             DEUDOR_ACTUAL = d;
@@ -670,6 +747,103 @@
                     div.innerHTML = `<span class="font-black">${f}</span><span class="text-[10px] bg-blue-600 px-2 py-1 rounded">Seleccionar</span>`;
                     fonosBox.appendChild(div);
                 });
+            }
+
+            await cargarPeriodosYScoringFicha(d.id);
+        }
+
+        async function cargarPeriodosYScoringFicha(deudorId) {
+            const badge = document.getElementById('ficha-scoring-badge');
+            const gaBadge = document.getElementById('ficha-ga-badge');
+            const resumen = document.getElementById('ficha-scoring-resumen');
+            const tbody = document.getElementById('ficha-periodos-body');
+            badge.textContent = 'Calculando scoring...';
+            gaBadge.classList.add('hidden');
+            tbody.innerHTML = '';
+
+            try {
+                const res = await apiFetch(`/deudores/${deudorId}/periodos-y-scoring`);
+                if (!res.ok) return;
+                const info = await res.json();
+
+                badge.textContent = `${info.clase_scoring}: ${info.etiqueta_scoring}`;
+                if (info.clase_scoring === 'CLASE A') badge.className = 'px-3 py-1 rounded-lg text-[10px] font-black uppercase bg-emerald-100 text-emerald-700';
+                else if (info.clase_scoring === 'CLASE B') badge.className = 'px-3 py-1 rounded-lg text-[10px] font-black uppercase bg-amber-100 text-amber-700';
+                else if (info.clase_scoring === 'CLASE C') badge.className = 'px-3 py-1 rounded-lg text-[10px] font-black uppercase bg-red-100 text-red-700';
+                else badge.className = 'px-3 py-1 rounded-lg text-[10px] font-black uppercase bg-slate-100 text-slate-600';
+
+                if (info.meses_con_ga > 0) {
+                    gaBadge.textContent = `PAGO CON GA (${info.meses_con_ga} meses)`;
+                    gaBadge.classList.remove('hidden');
+                }
+
+                resumen.textContent = `Historial en cartera: ${info.meses_pagados} pagados | ${info.meses_parciales} parciales | ${info.meses_en_deuda} en deuda (Total: ${info.meses_totales} meses)`;
+
+                if (!info.periodos || info.periodos.length === 0) {
+                    tbody.innerHTML = '<tr><td colspan="6" class="p-4 text-center text-slate-400">Sin desglose mensual cargado.</td></tr>';
+                    return;
+                }
+
+                const puedeEditar = (USER_ROL === 'Administrador' || USER_ROL === 'Supervisor');
+                info.periodos.forEach(p => {
+                    let colorEst = 'bg-red-100 text-red-700';
+                    if (p.estado_mes === 'PAGO CON GA') colorEst = 'bg-emerald-100 text-emerald-700';
+                    else if (p.estado_mes === 'PAGADO') colorEst = 'bg-blue-100 text-blue-700';
+                    else if (p.estado_mes === 'PAGADO PARCIAL') colorEst = 'bg-amber-100 text-amber-700';
+
+                    let celdaEstado = `<span class="px-2 py-1 rounded text-[10px] ${colorEst}">${p.estado_mes}</span>`;
+                    if (puedeEditar) {
+                        celdaEstado = `
+                            <select onchange="cambiarEstadoPeriodo(${p.id}, this.value)" class="p-1.5 rounded border text-[10px] font-black ${colorEst}">
+                                <option value="DEUDA" ${p.estado_mes === 'DEUDA' ? 'selected' : ''}>DEUDA</option>
+                                <option value="PAGADO PARCIAL" ${p.estado_mes === 'PAGADO PARCIAL' ? 'selected' : ''}>PAGADO PARCIAL</option>
+                                <option value="PAGADO" ${p.estado_mes === 'PAGADO' ? 'selected' : ''}>PAGADO</option>
+                                <option value="PAGO CON GA" ${p.estado_mes === 'PAGO CON GA' ? 'selected' : ''}>PAGO CON GA</option>
+                            </select>
+                        `;
+                    }
+
+                    tbody.innerHTML += `
+                        <tr>
+                            <td class="p-3 text-slate-800">${p.periodo}</td>
+                            <td class="p-3 text-right">S/ ${Number(p.fondo_original).toFixed(2)}</td>
+                            <td class="p-3 text-right">S/ ${Number(p.afp_original).toFixed(2)}</td>
+                            <td class="p-3 text-right text-blue-600">S/ ${Number(p.pagado_total).toFixed(2)}</td>
+                            <td class="p-3 text-right text-emerald-600">S/ ${Number(p.ga_pagado_monto).toFixed(2)}</td>
+                            <td class="p-3">${celdaEstado}</td>
+                        </tr>
+                    `;
+                });
+            } catch (err) {
+                badge.textContent = 'Scoring no disponible';
+            }
+        }
+
+        async function cambiarEstadoPeriodo(periodoId, nuevoEstado) {
+            try {
+                const res = await apiFetch(`/deudores/periodos/${periodoId}/estado`, {
+                    method: 'PUT',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ estado_mes: nuevoEstado })
+                });
+                const data = await res.json();
+                if (res.ok) {
+                    notify(`Periodo ${data.periodo} reclasificado a ${data.estado_mes}.`);
+                    await cargarDeudores();
+                    if (DEUDOR_ACTUAL) {
+                        const actualizado = LISTA_DEUDORES_CACHE.find(x => x.id === DEUDOR_ACTUAL.id);
+                        if (actualizado) {
+                            DEUDOR_ACTUAL = actualizado;
+                            document.getElementById('ficha-deuda').textContent = `S/ ${Number(actualizado.saldo_total).toFixed(2)}`;
+                            document.getElementById('ficha-ga').textContent = `S/ ${Number(actualizado.ga_total_pendiente).toFixed(2)}`;
+                        }
+                        await cargarPeriodosYScoringFicha(DEUDOR_ACTUAL.id);
+                    }
+                } else {
+                    notify(`Error: ${data.detail || 'No se pudo actualizar el periodo.'}`);
+                }
+            } catch (err) {
+                notify('Error de conexión al actualizar estado del mes.');
             }
         }
 
@@ -775,6 +949,34 @@
             }
         }
 
+        async function subirPagosAcumulativos(endpoint, inputId, etiqueta, btn) {
+            const fileInput = document.getElementById(inputId);
+            if (!fileInput.files.length) return notify('Seleccione un archivo Excel o CSV primero.');
+
+            const textoOriginal = btn ? btn.textContent : '';
+            if (btn) { btn.disabled = true; btn.textContent = 'Conciliando...'; }
+
+            const fd = new FormData();
+            fd.append('file', fileInput.files[0]);
+            notify(`Conciliando ${etiqueta} (descartando duplicados previos)...`);
+
+            try {
+                const res = await apiFetch(endpoint, { method: 'POST', body: fd });
+                const data = await res.json();
+                if (res.ok) {
+                    notify(`${etiqueta}: ${data.nuevos} nuevos aplicados | ${data.omitidos_duplicados} ya registrados omitidos | ${data.omitidos_sin_match} sin cruce.`);
+                    fileInput.value = '';
+                    await cargarDeudores();
+                } else {
+                    notify(`Error: ${data.detail || 'No se pudo procesar el archivo de pagos.'}`);
+                }
+            } catch (err) {
+                notify('Error de conexión al procesar pagos acumulativos.');
+            } finally {
+                if (btn) { btn.disabled = false; btn.textContent = textoOriginal; }
+            }
+        }
+
         async function descargarReporteExcel() {
             const payload = {
                 fecha_inicio: document.getElementById('rep-fec-ini').value ? new Date(document.getElementById('rep-fec-ini').value).toISOString() : null,
@@ -799,6 +1001,49 @@
                 a.download = `Reporte_OTSAC_${Date.now()}.xlsx`;
                 a.click();
                 notify('Reporte Excel descargado.');
+            }
+        }
+
+        async function descargarHistorialGeneral() {
+            const payload = {
+                cartera_id: document.getElementById('hist-cartera').value ? Number(document.getElementById('hist-cartera').value) : null,
+                ruc: document.getElementById('hist-ruc').value.trim() || null,
+                estado_mes: document.getElementById('hist-estado').value || null
+            };
+            await ejecutarDescargaHistorial(payload, `Historial_Periodos_Scoring_${Date.now()}.xlsx`);
+        }
+
+        async function descargarHistorialEmpresaActual() {
+            if (!DEUDOR_ACTUAL) return;
+            const payload = {
+                cartera_id: DEUDOR_ACTUAL.cartera_id,
+                ruc: DEUDOR_ACTUAL.ruc,
+                estado_mes: null
+            };
+            await ejecutarDescargaHistorial(payload, `Historial_${DEUDOR_ACTUAL.ruc}_${Date.now()}.xlsx`);
+        }
+
+        async function ejecutarDescargaHistorial(payload, nombreArchivo) {
+            try {
+                const res = await apiFetch('/reportes/exportar-historial-periodos', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload)
+                });
+                if (res.ok) {
+                    const blob = await res.blob();
+                    const url = window.URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = nombreArchivo;
+                    a.click();
+                    notify('Archivo Excel de Historial y Scoring descargado.');
+                } else {
+                    const err = await res.json();
+                    notify(`Error: ${err.detail || 'No se pudo exportar el historial.'}`);
+                }
+            } catch (err) {
+                notify('Error de conexión al exportar historial.');
             }
         }
 
