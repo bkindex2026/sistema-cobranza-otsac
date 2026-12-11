@@ -236,7 +236,7 @@
                             <option value="Supervisor">Supervisor</option>
                             <option value="Administrador">Administrador</option>
                         </select>
-                        <button onclick="crearUsuarioAdmin()" class="w-full py-3 bg-blue-600 text-white rounded-xl text-xs font-black uppercase">Crear Usuario</button>
+                        <button onclick="crearUsuarioAdmin(this)" class="w-full py-3 bg-blue-600 text-white rounded-xl text-xs font-black uppercase">Crear Usuario</button>
                     </div>
 
                     <div class="space-y-6">
@@ -251,7 +251,7 @@
                             <h4 class="font-black uppercase text-sm text-blue-600">Crear y Asignar Cartera</h4>
                             <input type="text" id="new-c-nombre" placeholder="Nombre Cartera (Ej. PRIMA TRAMO 1)" class="w-full p-3 bg-slate-50 border rounded-xl text-xs font-bold">
                             <select id="new-c-sup-id" class="w-full p-3 bg-slate-50 border rounded-xl text-xs font-bold"></select>
-                            <button onclick="crearCarteraAdmin()" class="w-full py-3 bg-blue-600 text-white rounded-xl text-xs font-black uppercase">Crear Cartera</button>
+                            <button onclick="crearCarteraAdmin(this)" class="w-full py-3 bg-blue-600 text-white rounded-xl text-xs font-black uppercase">Crear Cartera</button>
                         </div>
                     </div>
                 </div>
@@ -564,39 +564,83 @@
             });
         }
 
-        async function crearUsuarioAdmin() {
-            const payload = {
-                nombre: document.getElementById('new-u-nombre').value,
-                email: document.getElementById('new-u-email').value,
-                password: document.getElementById('new-u-pass').value,
-                rol: document.getElementById('new-u-rol').value
-            };
-            const res = await apiFetch('/usuarios', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(payload)
-            });
-            if (res.ok) { notify('Usuario creado.'); cargarUsuarios(); }
+        async function crearUsuarioAdmin(btn) {
+            const nombre = document.getElementById('new-u-nombre').value.trim();
+            const email = document.getElementById('new-u-email').value.trim();
+            const password = document.getElementById('new-u-pass').value;
+            const rol = document.getElementById('new-u-rol').value;
+
+            if (!nombre || !email || !password) {
+                return notify('Complete nombre, correo y contraseña.');
+            }
+
+            if (btn) { btn.disabled = true; btn.textContent = 'Guardando...'; }
+            try {
+                const res = await apiFetch('/usuarios', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ nombre, email, password, rol })
+                });
+                const data = await res.json();
+                if (res.ok) {
+                    notify(`Usuario ${data.nombre} (${data.rol}) creado con éxito.`);
+                    document.getElementById('new-u-nombre').value = '';
+                    document.getElementById('new-u-email').value = '';
+                    document.getElementById('new-u-pass').value = '';
+                    await cargarUsuarios();
+                } else {
+                    const detalle = Array.isArray(data.detail) ? data.detail[0].msg : (data.detail || 'Error al crear usuario.');
+                    notify(`Aviso: ${detalle}`);
+                }
+            } catch (err) {
+                notify('Error de conexión con el servidor.');
+            } finally {
+                if (btn) { btn.disabled = false; btn.textContent = 'Crear Usuario'; }
+            }
         }
 
         async function vincularEquipo() {
             const gId = document.getElementById('asig-gestor-id').value;
             const sId = document.getElementById('asig-sup-id').value;
-            const res = await apiFetch(`/usuarios/${gId}/asignar-supervisor/${sId}`, { method: 'PUT' });
-            if (res.ok) notify('Gestor vinculado al Supervisor.');
+            if (!gId || !sId) return notify('Seleccione un Gestor y un Supervisor.');
+
+            try {
+                const res = await apiFetch(`/usuarios/${gId}/asignar-supervisor/${sId}`, { method: 'PUT' });
+                const data = await res.json();
+                if (res.ok) notify('Gestor vinculado al Supervisor correctamente.');
+                else notify(`Error: ${data.detail || 'No se pudo vincular.'}`);
+            } catch (err) {
+                notify('Error de conexión al vincular equipo.');
+            }
         }
 
-        async function crearCarteraAdmin() {
-            const payload = {
-                nombre_cartera: document.getElementById('new-c-nombre').value,
-                supervisor_id: Number(document.getElementById('new-c-sup-id').value)
-            };
-            const res = await apiFetch('/carteras', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(payload)
-            });
-            if (res.ok) { notify('Cartera creada.'); cargarCarteras(); }
+        async function crearCarteraAdmin(btn) {
+            const nombre_cartera = document.getElementById('new-c-nombre').value.trim();
+            const supervisor_id = Number(document.getElementById('new-c-sup-id').value);
+            if (!nombre_cartera || !supervisor_id) {
+                return notify('Ingrese el nombre de la cartera y seleccione un Supervisor.');
+            }
+
+            if (btn) { btn.disabled = true; btn.textContent = 'Creando...'; }
+            try {
+                const res = await apiFetch('/carteras', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ nombre_cartera, supervisor_id })
+                });
+                const data = await res.json();
+                if (res.ok) {
+                    notify(`Cartera ${data.nombre_cartera} creada con éxito.`);
+                    document.getElementById('new-c-nombre').value = '';
+                    await cargarCarteras();
+                } else {
+                    notify(`Error: ${data.detail || 'No se pudo crear la cartera.'}`);
+                }
+            } catch (err) {
+                notify('Error de conexión al crear cartera.');
+            } finally {
+                if (btn) { btn.disabled = false; btn.textContent = 'Crear Cartera'; }
+            }
         }
 
         if (TOKEN) iniciarApp();
