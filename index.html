@@ -1,0 +1,605 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>BI System OTSAC - Neon Edition</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-[#F8FAFC] text-slate-900 font-sans antialiased">
+
+    <!-- PANTALLA DE LOGIN -->
+    <div id="login-screen" class="min-h-screen bg-[#0F172A] flex items-center justify-center p-6">
+        <div class="bg-white rounded-[3rem] p-10 max-w-md w-full shadow-2xl text-center">
+            <div class="w-16 h-16 bg-blue-600 text-white rounded-2xl flex items-center justify-center mx-auto mb-6 font-black text-2xl">BI</div>
+            <h1 class="text-3xl font-black text-slate-800 uppercase tracking-tighter">BI System OTSAC</h1>
+            <p class="text-slate-400 font-bold uppercase text-[10px] tracking-widest mt-1 mb-8">Integridad Suprema - Neon Cloud</p>
+            <form id="login-form" class="space-y-4">
+                <input type="email" id="login-email" placeholder="Correo electrónico" class="w-full p-4 bg-slate-50 border border-slate-200 rounded-2xl font-bold text-sm outline-none focus:border-blue-600" required>
+                <input type="password" id="login-pass" placeholder="Contraseña" class="w-full p-4 bg-slate-50 border border-slate-200 rounded-2xl font-bold text-sm outline-none focus:border-blue-600" required>
+                <button type="submit" class="w-full py-4 bg-blue-600 text-white rounded-2xl font-black uppercase text-xs shadow-xl hover:bg-blue-700 transition">Ingreso Maestro</button>
+            </form>
+            <p id="login-error" class="text-red-600 text-xs font-bold mt-4 hidden"></p>
+        </div>
+    </div>
+
+    <!-- APLICACIÓN PRINCIPAL -->
+    <div id="app-screen" class="hidden min-h-screen flex">
+        <aside class="w-72 bg-[#1E293B] text-slate-300 flex flex-col justify-between p-6 shadow-2xl">
+            <div>
+                <div class="pb-6 border-b border-slate-700 mb-6">
+                    <h2 class="text-white font-black text-xl uppercase tracking-tighter">BI MASTER OTSAC</h2>
+                    <p id="user-badge" class="text-[10px] text-blue-400 font-black uppercase mt-1"></p>
+                </div>
+                <nav class="space-y-2" id="nav-menu">
+                    <button onclick="showTab('tab-cartera')" class="nav-btn w-full text-left p-4 rounded-2xl font-black uppercase text-xs bg-blue-600 text-white">Cartera y Gestión</button>
+                    <button id="btn-nav-carga" onclick="showTab('tab-carga')" class="nav-btn w-full text-left p-4 rounded-2xl font-black uppercase text-xs hover:bg-slate-800 hidden">Motores de Carga</button>
+                    <button id="btn-nav-reportes" onclick="showTab('tab-reportes')" class="nav-btn w-full text-left p-4 rounded-2xl font-black uppercase text-xs hover:bg-slate-800 hidden">Reportes (5 Filtros)</button>
+                    <button id="btn-nav-auditoria" onclick="showTab('tab-auditoria')" class="nav-btn w-full text-left p-4 rounded-2xl font-black uppercase text-xs hover:bg-slate-800 hidden">Auditoría Llamadas</button>
+                    <button id="btn-nav-admin" onclick="showTab('tab-admin')" class="nav-btn w-full text-left p-4 rounded-2xl font-black uppercase text-xs hover:bg-slate-800 hidden">Equipos y Carteras</button>
+                </nav>
+            </div>
+            <button onclick="logout()" class="p-4 text-left text-red-400 hover:text-red-300 font-black uppercase text-xs">Cerrar Sesión</button>
+        </aside>
+
+        <main class="flex-1 p-8 overflow-y-auto">
+            <div id="toast" class="hidden mb-6 p-4 rounded-2xl bg-blue-600 text-white font-black text-xs uppercase shadow-lg"></div>
+
+            <!-- TAB 1: CARTERA Y FICHA DE GESTIÓN -->
+            <section id="tab-cartera" class="tab-section space-y-6">
+                <div class="flex justify-between items-center">
+                    <div>
+                        <h2 class="text-3xl font-black uppercase text-slate-800 tracking-tighter">Monitor de Cartera</h2>
+                        <p class="text-slate-400 text-xs font-bold uppercase">Empresas Asignadas y Gestión Operativa</p>
+                    </div>
+                    <div class="flex gap-3">
+                        <select id="filtro-cartera-select" onchange="cargarDeudores()" class="p-3 bg-white border border-slate-200 rounded-xl font-bold text-xs"></select>
+                        <input type="text" id="buscador-ruc" onkeyup="cargarDeudores()" placeholder="Buscar RUC o Razón Social..." class="p-3 bg-white border border-slate-200 rounded-xl font-bold text-xs w-64">
+                    </div>
+                </div>
+
+                <div id="lista-deudores-box" class="bg-white rounded-[2rem] shadow-sm border border-slate-100 overflow-hidden">
+                    <table class="w-full text-left text-xs">
+                        <thead class="bg-slate-50 text-slate-400 uppercase text-[10px] font-black">
+                            <tr>
+                                <th class="p-4">Ranking</th>
+                                <th class="p-4">RUC / Empresa</th>
+                                <th class="p-4 text-right">Deuda AFP</th>
+                                <th class="p-4 text-right text-blue-600">Honorarios GA</th>
+                                <th class="p-4">Estado</th>
+                                <th class="p-4 text-right">Acción</th>
+                            </tr>
+                        </thead>
+                        <tbody id="tabla-deudores-body" class="divide-y divide-slate-100 font-bold"></tbody>
+                    </table>
+                </div>
+
+                <div id="ficha-deudor-box" class="hidden space-y-6">
+                    <button onclick="cerrarFicha()" class="text-blue-600 font-black uppercase text-xs">← Volver al listado</button>
+                    <div class="grid grid-cols-12 gap-6">
+                        <div class="col-span-7 space-y-6">
+                            <div class="bg-white p-8 rounded-[2rem] shadow-sm border border-slate-100">
+                                <span id="ficha-ranking" class="px-3 py-1 rounded-lg text-[10px] font-black uppercase bg-blue-100 text-blue-600"></span>
+                                <h3 id="ficha-nombre" class="text-2xl font-black text-slate-800 uppercase mt-2"></h3>
+                                <p id="ficha-ruc" class="text-xs font-bold text-slate-400 mt-1"></p>
+                                <div class="grid grid-cols-2 gap-4 mt-6 pt-6 border-t border-slate-100">
+                                    <div><p class="text-[10px] text-slate-400 uppercase font-black">Deuda Total AFP</p><p id="ficha-deuda" class="text-xl font-black text-slate-800"></p></div>
+                                    <div><p class="text-[10px] text-slate-400 uppercase font-black">Honorarios GA</p><p id="ficha-ga" class="text-xl font-black text-blue-600"></p></div>
+                                </div>
+                            </div>
+
+                            <div class="bg-[#1E293B] p-8 rounded-[2rem] text-white space-y-4">
+                                <h4 class="text-xs font-black uppercase tracking-widest text-slate-400">Teléfonos Registrados (AFPNET / Central VoIP)</h4>
+                                <div id="ficha-telefonos" class="grid grid-cols-2 gap-3"></div>
+                            </div>
+
+                            <div id="box-asignar-gestor" class="hidden bg-white p-6 rounded-[2rem] border border-slate-100 flex items-center justify-between">
+                                <span class="text-xs font-black uppercase text-slate-600">Asignar Empresa a Gestor:</span>
+                                <div class="flex gap-2">
+                                    <select id="select-gestor-asignar" class="p-3 bg-slate-50 border rounded-xl text-xs font-bold"></select>
+                                    <button onclick="asignarEmpresaGestor()" class="px-5 py-3 bg-slate-800 text-white rounded-xl text-xs font-black uppercase">Asignar</button>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="col-span-5 bg-white p-8 rounded-[2rem] shadow-sm border border-slate-100 space-y-4">
+                            <h4 class="text-xs font-black uppercase tracking-widest text-slate-800">Registrar Gestión OTSAC</h4>
+                            <select id="g-codigo" onchange="toggleCompromiso()" class="w-full p-4 bg-slate-50 border rounded-2xl text-xs font-black"></select>
+                            <input type="text" id="g-telefono" placeholder="Teléfono marcado (Opcional)" class="w-full p-4 bg-slate-50 border rounded-2xl text-xs font-bold">
+                            <div id="box-compromiso" class="hidden grid grid-cols-2 gap-3">
+                                <input type="date" id="g-fecha-comp" class="p-3 bg-slate-50 border rounded-xl text-xs font-bold">
+                                <input type="number" step="0.01" id="g-monto-comp" placeholder="Monto S/" class="p-3 bg-slate-50 border rounded-xl text-xs font-bold">
+                            </div>
+                            <textarea id="g-comentario" rows="3" placeholder="Observación de llamada..." class="w-full p-4 bg-slate-50 border rounded-2xl text-xs font-bold"></textarea>
+                            <button onclick="guardarGestion()" class="w-full py-4 bg-blue-600 text-white rounded-2xl font-black uppercase text-xs shadow-lg hover:bg-blue-700">Guardar Gestión en Neon</button>
+                        </div>
+                    </div>
+                </div>
+            </section>
+
+            <!-- TAB 2: MOTORES DE CARGA TURBO -->
+            <section id="tab-carga" class="tab-section hidden space-y-6">
+                <h2 class="text-3xl font-black uppercase text-slate-800 tracking-tighter">Motores de Carga Masiva</h2>
+                <div class="bg-white p-6 rounded-[2rem] border border-slate-100 flex items-center gap-4">
+                    <label class="text-xs font-black uppercase">Seleccione Cartera Destino:</label>
+                    <select id="carga-cartera-id" class="p-3 bg-slate-50 border rounded-xl text-xs font-bold"></select>
+                </div>
+                <div class="grid grid-cols-2 gap-6">
+                    <div class="bg-white p-8 rounded-[2rem] border border-slate-100 space-y-3">
+                        <h4 class="font-black uppercase text-sm text-blue-600">1. Padrón de Empresas (RUC, Nombre, Tramo)</h4>
+                        <input type="file" id="file-padron" accept=".csv,.xlsx" class="text-xs">
+                        <button onclick="subirArchivo('padron', 'file-padron')" class="px-6 py-3 bg-slate-800 text-white rounded-xl text-xs font-black uppercase">Subir Padrón</button>
+                    </div>
+                    <div class="bg-white p-8 rounded-[2rem] border border-slate-100 space-y-3">
+                        <h4 class="font-black uppercase text-sm text-blue-600">2. Deuda y Cálculo GA (RUC, _, Deuda1, Deuda2)</h4>
+                        <input type="file" id="file-deuda" accept=".csv,.xlsx" class="text-xs">
+                        <button onclick="subirArchivo('deuda', 'file-deuda')" class="px-6 py-3 bg-slate-800 text-white rounded-xl text-xs font-black uppercase">Subir Deuda</button>
+                    </div>
+                    <div class="bg-white p-8 rounded-[2rem] border border-slate-100 space-y-3">
+                        <h4 class="font-black uppercase text-sm text-blue-600">3. Teléfonos AFPNET (Mapeo Columnas T-AN)</h4>
+                        <input type="file" id="file-afpnet" accept=".csv,.xlsx" class="text-xs">
+                        <button onclick="subirArchivo('afpnet', 'file-afpnet')" class="px-6 py-3 bg-slate-800 text-white rounded-xl text-xs font-black uppercase">Subir AFPNET</button>
+                    </div>
+                    <div class="bg-white p-8 rounded-[2rem] border border-slate-100 space-y-3">
+                        <h4 class="font-black uppercase text-sm text-blue-600">4. Historial Masivo Gestiones</h4>
+                        <input type="file" id="file-masiva" accept=".csv,.xlsx" class="text-xs">
+                        <button onclick="subirArchivo('masiva', 'file-masiva')" class="px-6 py-3 bg-slate-800 text-white rounded-xl text-xs font-black uppercase">Subir Gestiones</button>
+                    </div>
+                </div>
+            </section>
+
+            <!-- TAB 3: MOTOR DE REPORTES CON 5 FILTROS COMBINABLES + CARTERA -->
+            <section id="tab-reportes" class="tab-section hidden space-y-6">
+                <h2 class="text-3xl font-black uppercase text-slate-800 tracking-tighter">Generador de Informes Personalizados</h2>
+                <div class="bg-white p-8 rounded-[2rem] border border-slate-100 grid grid-cols-3 gap-4">
+                    <div>
+                        <label class="text-[10px] font-black uppercase text-slate-400">1. Fecha Inicio</label>
+                        <input type="datetime-local" id="rep-fec-ini" class="w-full p-3 bg-slate-50 border rounded-xl text-xs font-bold">
+                    </div>
+                    <div>
+                        <label class="text-[10px] font-black uppercase text-slate-400">1B. Fecha Fin</label>
+                        <input type="datetime-local" id="rep-fec-fin" class="w-full p-3 bg-slate-50 border rounded-xl text-xs font-bold">
+                    </div>
+                    <div>
+                        <label class="text-[10px] font-black uppercase text-slate-400">2. Contactabilidad / Teléfono</label>
+                        <select id="rep-contactabilidad" class="w-full p-3 bg-slate-50 border rounded-xl text-xs font-bold">
+                            <option value="">Todos</option>
+                            <option value="EFECTIVO">EFECTIVO</option>
+                            <option value="NO EFECTIVO">NO EFECTIVO</option>
+                            <option value="NO CONTACTADO">NO CONTACTADO</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label class="text-[10px] font-black uppercase text-slate-400">3. Resultado / Código OTSAC</label>
+                        <select id="rep-codigo" class="w-full p-3 bg-slate-50 border rounded-xl text-xs font-bold">
+                            <option value="">Todos los códigos</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label class="text-[10px] font-black uppercase text-slate-400">4. Segmento Deuda / Ranking</label>
+                        <select id="rep-ranking" class="w-full p-3 bg-slate-50 border rounded-xl text-xs font-bold">
+                            <option value="">Todos</option>
+                            <option value="IMPORTANTE">IMPORTANTE (> S/ 5,000)</option>
+                            <option value="MASIVA">MASIVA</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label class="text-[10px] font-black uppercase text-slate-400">5A. Gestor Asignado</label>
+                        <select id="rep-gestor" class="w-full p-3 bg-slate-50 border rounded-xl text-xs font-bold">
+                            <option value="">Todos los Gestores</option>
+                        </select>
+                    </div>
+                    <div class="col-span-3">
+                        <label class="text-[10px] font-black uppercase text-slate-400">5B. Cartera Específica</label>
+                        <select id="rep-cartera" class="w-full p-3 bg-slate-50 border rounded-xl text-xs font-bold">
+                            <option value="">Todas las Carteras</option>
+                        </select>
+                    </div>
+                </div>
+                <button onclick="descargarReporteExcel()" class="px-8 py-4 bg-blue-600 text-white rounded-2xl font-black uppercase text-xs shadow-xl hover:bg-blue-700">Exportar Informe Combinado a Excel (.xlsx)</button>
+            </section>
+
+            <!-- TAB 4: AUDITORÍA DE LLAMADAS Y GESTIONES -->
+            <section id="tab-auditoria" class="tab-section hidden space-y-6">
+                <div class="flex justify-between items-center">
+                    <h2 class="text-3xl font-black uppercase text-slate-800 tracking-tighter">Auditoría de Gestiones y Llamadas</h2>
+                    <button onclick="cargarGestionesAuditoria()" class="px-5 py-3 bg-slate-800 text-white rounded-xl text-xs font-black uppercase">Actualizar</button>
+                </div>
+                <div class="bg-white rounded-[2rem] border border-slate-100 overflow-hidden">
+                    <table class="w-full text-left text-xs">
+                        <thead class="bg-slate-50 text-slate-400 uppercase text-[10px] font-black">
+                            <tr>
+                                <th class="p-4">Fecha</th>
+                                <th class="p-4">Deudor ID</th>
+                                <th class="p-4">Cód OTSAC / AFP</th>
+                                <th class="p-4">Canal / Fono</th>
+                                <th class="p-4">Compromiso</th>
+                                <th class="p-4">Observación</th>
+                            </tr>
+                        </thead>
+                        <tbody id="tabla-auditoria-body" class="divide-y divide-slate-100 font-bold"></tbody>
+                    </table>
+                </div>
+            </section>
+
+            <!-- TAB 5: ADMINISTRACIÓN DE EQUIPOS Y CARTERAS -->
+            <section id="tab-admin" class="tab-section hidden space-y-6">
+                <h2 class="text-3xl font-black uppercase text-slate-800 tracking-tighter">Gestión de Equipos y Carteras</h2>
+                <div class="grid grid-cols-2 gap-6">
+                    <div class="bg-white p-8 rounded-[2rem] border border-slate-100 space-y-4">
+                        <h4 class="font-black uppercase text-sm text-blue-600">Crear Usuario (Admin / Supervisor / Gestor)</h4>
+                        <input type="text" id="new-u-nombre" placeholder="Nombre completo" class="w-full p-3 bg-slate-50 border rounded-xl text-xs font-bold">
+                        <input type="email" id="new-u-email" placeholder="Correo electrónico" class="w-full p-3 bg-slate-50 border rounded-xl text-xs font-bold">
+                        <input type="password" id="new-u-pass" placeholder="Contraseña" class="w-full p-3 bg-slate-50 border rounded-xl text-xs font-bold">
+                        <select id="new-u-rol" class="w-full p-3 bg-slate-50 border rounded-xl text-xs font-bold">
+                            <option value="Gestor">Gestor</option>
+                            <option value="Supervisor">Supervisor</option>
+                            <option value="Administrador">Administrador</option>
+                        </select>
+                        <button onclick="crearUsuarioAdmin()" class="w-full py-3 bg-blue-600 text-white rounded-xl text-xs font-black uppercase">Crear Usuario</button>
+                    </div>
+
+                    <div class="space-y-6">
+                        <div class="bg-white p-8 rounded-[2rem] border border-slate-100 space-y-4">
+                            <h4 class="font-black uppercase text-sm text-blue-600">Asignar Gestor a Supervisor</h4>
+                            <select id="asig-gestor-id" class="w-full p-3 bg-slate-50 border rounded-xl text-xs font-bold"></select>
+                            <select id="asig-sup-id" class="w-full p-3 bg-slate-50 border rounded-xl text-xs font-bold"></select>
+                            <button onclick="vincularEquipo()" class="w-full py-3 bg-slate-800 text-white rounded-xl text-xs font-black uppercase">Vincular Equipo</button>
+                        </div>
+
+                        <div class="bg-white p-8 rounded-[2rem] border border-slate-100 space-y-4">
+                            <h4 class="font-black uppercase text-sm text-blue-600">Crear y Asignar Cartera</h4>
+                            <input type="text" id="new-c-nombre" placeholder="Nombre Cartera (Ej. PRIMA TRAMO 1)" class="w-full p-3 bg-slate-50 border rounded-xl text-xs font-bold">
+                            <select id="new-c-sup-id" class="w-full p-3 bg-slate-50 border rounded-xl text-xs font-bold"></select>
+                            <button onclick="crearCarteraAdmin()" class="w-full py-3 bg-blue-600 text-white rounded-xl text-xs font-black uppercase">Crear Cartera</button>
+                        </div>
+                    </div>
+                </div>
+            </section>
+        </main>
+    </div>
+
+    <script>
+        let TOKEN = localStorage.getItem('otsac_token') || '';
+        let USER_ROL = localStorage.getItem('otsac_rol') || '';
+        let USER_NOMBRE = localStorage.getItem('otsac_nombre') || '';
+        let DEUDOR_ACTUAL = null;
+        let LISTA_DEUDORES_CACHE = [];
+
+        function notify(msg) {
+            const t = document.getElementById('toast');
+            t.textContent = msg;
+            t.classList.remove('hidden');
+            setTimeout(() => t.classList.add('hidden'), 4000);
+        }
+
+        async function apiFetch(url, options = {}) {
+            options.headers = options.headers || {};
+            if (TOKEN) options.headers['Authorization'] = `Bearer ${TOKEN}`;
+            const res = await fetch(url, options);
+            if (res.status === 401) logout();
+            return res;
+        }
+
+        document.getElementById('login-form').addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const formData = new URLSearchParams();
+            formData.append('username', document.getElementById('login-email').value);
+            formData.append('password', document.getElementById('login-pass').value);
+
+            const res = await fetch('/login', { method: 'POST', body: formData });
+            const data = await res.json();
+            if (res.ok) {
+                TOKEN = data.access_token;
+                USER_ROL = data.rol;
+                USER_NOMBRE = data.nombre;
+                localStorage.setItem('otsac_token', TOKEN);
+                localStorage.setItem('otsac_rol', USER_ROL);
+                localStorage.setItem('otsac_nombre', USER_NOMBRE);
+                iniciarApp();
+            } else {
+                const err = document.getElementById('login-error');
+                err.textContent = data.detail || 'Error de acceso';
+                err.classList.remove('hidden');
+            }
+        });
+
+        function logout() {
+            localStorage.clear();
+            location.reload();
+        }
+
+        async function iniciarApp() {
+            document.getElementById('login-screen').classList.add('hidden');
+            document.getElementById('app-screen').classList.remove('hidden');
+            document.getElementById('user-badge').textContent = `${USER_NOMBRE} (${USER_ROL})`;
+
+            if (USER_ROL === 'Administrador' || USER_ROL === 'Supervisor') {
+                document.getElementById('btn-nav-carga').classList.remove('hidden');
+                document.getElementById('btn-nav-reportes').classList.remove('hidden');
+                document.getElementById('btn-nav-auditoria').classList.remove('hidden');
+                document.getElementById('box-asignar-gestor').classList.remove('hidden');
+            }
+            if (USER_ROL === 'Administrador') {
+                document.getElementById('btn-nav-admin').classList.remove('hidden');
+            }
+
+            await cargarCatalogo();
+            await cargarCarteras();
+            await cargarUsuarios();
+            await cargarDeudores();
+        }
+
+        function showTab(tabId) {
+            document.querySelectorAll('.tab-section').forEach(s => s.classList.add('hidden'));
+            document.getElementById(tabId).classList.remove('hidden');
+            if (tabId === 'tab-auditoria') cargarGestionesAuditoria();
+        }
+
+        async function cargarCatalogo() {
+            const res = await apiFetch('/catalogo-otsac');
+            const cat = await res.json();
+            const selG = document.getElementById('g-codigo');
+            const selR = document.getElementById('rep-codigo');
+            selG.innerHTML = '<option value="">Seleccione Código OTSAC...</option>';
+            Object.entries(cat).forEach(([k, v]) => {
+                selG.innerHTML += `<option value="${k}">${k} - ${v.desc} (${v.efectividad})</option>`;
+                selR.innerHTML += `<option value="${k}">${k} - ${v.desc}</option>`;
+            });
+        }
+
+        async function cargarCarteras() {
+            const res = await apiFetch('/carteras');
+            const carteras = await res.json();
+            const s1 = document.getElementById('filtro-cartera-select');
+            const s2 = document.getElementById('carga-cartera-id');
+            const s3 = document.getElementById('rep-cartera');
+            s1.innerHTML = '<option value="">Todas mis Carteras</option>';
+            s2.innerHTML = '';
+            s3.innerHTML = '<option value="">Todas las Carteras</option>';
+            carteras.forEach(c => {
+                s1.innerHTML += `<option value="${c.id}">${c.nombre_cartera}</option>`;
+                s2.innerHTML += `<option value="${c.id}">${c.nombre_cartera}</option>`;
+                s3.innerHTML += `<option value="${c.id}">${c.nombre_cartera}</option>`;
+            });
+        }
+
+        async function cargarUsuarios() {
+            const res = await apiFetch('/usuarios');
+            const users = await res.json();
+            const gestores = users.filter(u => u.rol === 'Gestor');
+            const sups = users.filter(u => u.rol === 'Supervisor');
+
+            const selAsig = document.getElementById('select-gestor-asignar');
+            const selRepG = document.getElementById('rep-gestor');
+            const selAdmG = document.getElementById('asig-gestor-id');
+            const selAdmS = document.getElementById('asig-sup-id');
+            const selCarS = document.getElementById('new-c-sup-id');
+
+            selAsig.innerHTML = '';
+            selRepG.innerHTML = '<option value="">Todos los Gestores</option>';
+            selAdmG.innerHTML = '';
+            gestores.forEach(g => {
+                selAsig.innerHTML += `<option value="${g.id}">${g.nombre}</option>`;
+                selRepG.innerHTML += `<option value="${g.id}">${g.nombre}</option>`;
+                selAdmG.innerHTML += `<option value="${g.id}">${g.nombre}</option>`;
+            });
+
+            selAdmS.innerHTML = '';
+            selCarS.innerHTML = '';
+            sups.forEach(s => {
+                selAdmS.innerHTML += `<option value="${s.id}">${s.nombre}</option>`;
+                selCarS.innerHTML += `<option value="${s.id}">${s.nombre}</option>`;
+            });
+        }
+
+        async function cargarDeudores() {
+            const cId = document.getElementById('filtro-cartera-select').value;
+            const search = document.getElementById('buscador-ruc').value;
+            let url = `/deudores?`;
+            if (cId) url += `cartera_id=${cId}&`;
+            if (search) url += `search=${encodeURIComponent(search)}`;
+
+            const res = await apiFetch(url);
+            LISTA_DEUDORES_CACHE = await res.json();
+            const tbody = document.getElementById('tabla-deudores-body');
+            tbody.innerHTML = '';
+            LISTA_DEUDORES_CACHE.forEach((d, idx) => {
+                const tr = document.createElement('tr');
+                tr.className = 'hover:bg-blue-50';
+                tr.innerHTML = `
+                    <td class="p-4"><span class="px-2 py-1 rounded text-[10px] ${d.puesto_ranking === 'IMPORTANTE' ? 'bg-amber-100 text-amber-700' : 'bg-slate-100 text-slate-600'}">${d.puesto_ranking}</span></td>
+                    <td class="p-4"><div class="text-blue-600">${d.ruc}</div><div class="uppercase">${d.nombre}</div></td>
+                    <td class="p-4 text-right">S/ ${Number(d.saldo_total).toFixed(2)}</td>
+                    <td class="p-4 text-right text-blue-600">S/ ${Number(d.ga_total_pendiente).toFixed(2)}</td>
+                    <td class="p-4 text-[10px] uppercase">${d.contactabilidad}</td>
+                    <td class="p-4 text-right"><button onclick="abrirFichaPorIndice(${idx})" class="px-4 py-2 bg-blue-600 text-white rounded-xl text-[10px] uppercase">Gestionar</button></td>
+                `;
+                tbody.appendChild(tr);
+            });
+        }
+
+        function abrirFichaPorIndice(idx) {
+            const d = LISTA_DEUDORES_CACHE[idx];
+            if (!d) return;
+            DEUDOR_ACTUAL = d;
+            document.getElementById('lista-deudores-box').classList.add('hidden');
+            document.getElementById('ficha-deudor-box').classList.remove('hidden');
+            document.getElementById('ficha-ranking').textContent = d.puesto_ranking;
+            document.getElementById('ficha-nombre').textContent = d.nombre;
+            document.getElementById('ficha-ruc').textContent = `RUC: ${d.ruc} | TRAMO: ${d.tramo_mora}`;
+            document.getElementById('ficha-deuda').textContent = `S/ ${Number(d.saldo_total).toFixed(2)}`;
+            document.getElementById('ficha-ga').textContent = `S/ ${Number(d.ga_total_pendiente).toFixed(2)}`;
+
+            const fonosBox = document.getElementById('ficha-telefonos');
+            fonosBox.innerHTML = '';
+            const fonos = d.telefonos ? d.telefonos.split(',') : [];
+            if (fonos.length === 0) {
+                fonosBox.innerHTML = '<p class="text-xs text-slate-400">Sin teléfonos AFPNET registrados.</p>';
+            } else {
+                fonos.forEach(f => {
+                    const div = document.createElement('div');
+                    div.className = 'p-3 bg-slate-800 rounded-xl flex justify-between items-center cursor-pointer hover:border-blue-500 border border-slate-700';
+                    div.onclick = () => { document.getElementById('g-telefono').value = f; };
+                    div.innerHTML = `<span class="font-black">${f}</span><span class="text-[10px] bg-blue-600 px-2 py-1 rounded">Seleccionar</span>`;
+                    fonosBox.appendChild(div);
+                });
+            }
+        }
+
+        function cerrarFicha() {
+            DEUDOR_ACTUAL = null;
+            document.getElementById('ficha-deudor-box').classList.add('hidden');
+            document.getElementById('lista-deudores-box').classList.remove('hidden');
+            cargarDeudores();
+        }
+
+        function toggleCompromiso() {
+            const cod = document.getElementById('g-codigo').value;
+            const box = document.getElementById('box-compromiso');
+            if (cod === '15') box.classList.remove('hidden');
+            else box.classList.add('hidden');
+        }
+
+        async function guardarGestion() {
+            if (!DEUDOR_ACTUAL) return;
+            const cod = document.getElementById('g-codigo').value;
+            if (!cod) return notify('Seleccione un código OTSAC.');
+
+            const payload = {
+                deudor_id: DEUDOR_ACTUAL.id,
+                codigo_otsac: cod,
+                telefono_marcado: document.getElementById('g-telefono').value || null,
+                fec_compromiso: cod === '15' && document.getElementById('g-fecha-comp').value ? new Date(document.getElementById('g-fecha-comp').value).toISOString() : null,
+                mto_compromiso: cod === '15' ? Number(document.getElementById('g-monto-comp').value || 0) : 0,
+                comentario_o_observacion: document.getElementById('g-comentario').value
+            };
+
+            const res = await apiFetch('/gestiones', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload)
+            });
+            if (res.ok) {
+                notify('Gestión registrada en Neon PostgreSQL.');
+                cerrarFicha();
+            } else {
+                const err = await res.json();
+                notify(err.detail || 'Error al guardar.');
+            }
+        }
+
+        async function asignarEmpresaGestor() {
+            if (!DEUDOR_ACTUAL) return;
+            const gId = Number(document.getElementById('select-gestor-asignar').value);
+            const res = await apiFetch(`/deudores/${DEUDOR_ACTUAL.id}/asignar-gestor`, {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ gestor_id: gId })
+            });
+            if (res.ok) notify('Empresa asignada al gestor.');
+        }
+
+        async function subirArchivo(tipo, inputId) {
+            const carteraId = document.getElementById('carga-cartera-id').value;
+            const fileInput = document.getElementById(inputId);
+            if (!fileInput.files.length) return notify('Seleccione un archivo.');
+
+            const fd = new FormData();
+            fd.append('file', fileInput.files[0]);
+            notify(`Procesando carga ${tipo.toUpperCase()}...`);
+
+            const res = await apiFetch(`/carteras/${carteraId}/carga-turbo/${tipo}`, {
+                method: 'POST',
+                body: fd
+            });
+            const data = await res.json();
+            if (res.ok) notify(`Éxito: ${data.procesados} registros procesados.`);
+            else notify(data.detail || 'Error en carga.');
+        }
+
+        async function descargarReporteExcel() {
+            const payload = {
+                fecha_inicio: document.getElementById('rep-fec-ini').value ? new Date(document.getElementById('rep-fec-ini').value).toISOString() : null,
+                fecha_fin: document.getElementById('rep-fec-fin').value ? new Date(document.getElementById('rep-fec-fin').value).toISOString() : null,
+                contactabilidad: document.getElementById('rep-contactabilidad').value || null,
+                codigo_otsac: document.getElementById('rep-codigo').value || null,
+                puesto_ranking: document.getElementById('rep-ranking').value || null,
+                gestor_id: document.getElementById('rep-gestor').value ? Number(document.getElementById('rep-gestor').value) : null,
+                cartera_id: document.getElementById('rep-cartera').value ? Number(document.getElementById('rep-cartera').value) : null
+            };
+
+            const res = await apiFetch('/reportes/exportar-excel', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload)
+            });
+            if (res.ok) {
+                const blob = await res.blob();
+                const url = window.URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = `Reporte_OTSAC_${Date.now()}.xlsx`;
+                a.click();
+                notify('Reporte Excel descargado.');
+            }
+        }
+
+        async function cargarGestionesAuditoria() {
+            const res = await apiFetch('/gestiones');
+            const lista = await res.json();
+            const tbody = document.getElementById('tabla-auditoria-body');
+            tbody.innerHTML = '';
+            lista.forEach(g => {
+                tbody.innerHTML += `
+                    <tr>
+                        <td class="p-4">${new Date(g.fec_gestion).toLocaleString()}</td>
+                        <td class="p-4 text-blue-600">#${g.deudor_id}</td>
+                        <td class="p-4">${g.codigo_otsac} (AFP: ${g.codigo_afp})</td>
+                        <td class="p-4">${g.canal} ${g.telefono_marcado || ''}</td>
+                        <td class="p-4">S/ ${Number(g.mto_compromiso || 0).toFixed(2)}</td>
+                        <td class="p-4">${g.comentario_o_observacion || ''}</td>
+                    </tr>
+                `;
+            });
+        }
+
+        async function crearUsuarioAdmin() {
+            const payload = {
+                nombre: document.getElementById('new-u-nombre').value,
+                email: document.getElementById('new-u-email').value,
+                password: document.getElementById('new-u-pass').value,
+                rol: document.getElementById('new-u-rol').value
+            };
+            const res = await apiFetch('/usuarios', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload)
+            });
+            if (res.ok) { notify('Usuario creado.'); cargarUsuarios(); }
+        }
+
+        async function vincularEquipo() {
+            const gId = document.getElementById('asig-gestor-id').value;
+            const sId = document.getElementById('asig-sup-id').value;
+            const res = await apiFetch(`/usuarios/${gId}/asignar-supervisor/${sId}`, { method: 'PUT' });
+            if (res.ok) notify('Gestor vinculado al Supervisor.');
+        }
+
+        async function crearCarteraAdmin() {
+            const payload = {
+                nombre_cartera: document.getElementById('new-c-nombre').value,
+                supervisor_id: Number(document.getElementById('new-c-sup-id').value)
+            };
+            const res = await apiFetch('/carteras', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload)
+            });
+            if (res.ok) { notify('Cartera creada.'); cargarCarteras(); }
+        }
+
+        if (TOKEN) iniciarApp();
+    </script>
+</body>
+</html>

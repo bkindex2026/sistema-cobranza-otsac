@@ -1,0 +1,104 @@
+from pydantic import BaseModel, EmailStr
+from typing import Optional
+from datetime import datetime
+from decimal import Decimal
+from models import RolEnum
+
+class TokenData(BaseModel):
+    user_id: int
+    email: str
+    rol: RolEnum
+
+class UsuarioCreate(BaseModel):
+    nombre: str
+    email: EmailStr
+    password: str
+    rol: RolEnum
+    supervisor_id: Optional[int] = None
+
+class UsuarioOut(BaseModel):
+    id: int
+    nombre: str
+    email: EmailStr
+    rol: RolEnum
+    supervisor_id: Optional[int] = None
+
+    class Config:
+        from_attributes = True
+
+class CarteraCreate(BaseModel):
+    nombre_cartera: str
+    cliente_institucional: str = "PRIMA AFP"
+    supervisor_id: int
+
+class CarteraOut(BaseModel):
+    id: int
+    nombre_cartera: str
+    cliente_institucional: str
+    supervisor_id: int
+    fecha_creacion: datetime
+
+    class Config:
+        from_attributes = True
+
+class DeudorOut(BaseModel):
+    id: int
+    cartera_id: int
+    gestor_id: Optional[int] = None
+    ruc: str
+    nombre: str
+    estado: str
+    saldo_total: Decimal
+    ga_total_pendiente: Decimal
+    puesto_ranking: str
+    tramo_mora: str
+    telefonos: Optional[str] = None
+    contactabilidad: str
+
+    class Config:
+        from_attributes = True
+
+class AsignarDeudorRequest(BaseModel):
+    gestor_id: int
+
+class GestionCreate(BaseModel):
+    deudor_id: int
+    codigo_otsac: str
+    fec_compromiso: Optional[datetime] = None
+    mto_compromiso: Optional[Decimal] = 0.00
+    comentario_o_observacion: Optional[str] = ""
+    canal: Optional[str] = "Llamada"
+    telefono_marcado: Optional[str] = None
+    sms_texto: Optional[str] = None
+    sms_id: Optional[str] = None
+    call_audio_url: Optional[str] = None
+    call_duration: Optional[int] = 0
+
+class GestionOut(BaseModel):
+    id: int
+    deudor_id: int
+    gestor_id: int
+    fec_gestion: datetime
+    codigo_otsac: str
+    tipo_afp: str
+    codigo_afp: str
+    efectividad: str
+    fec_compromiso: Optional[datetime] = None
+    mto_compromiso: Optional[Decimal] = None
+    comentario_o_observacion: Optional[str] = None
+    canal: str
+    telefono_marcado: Optional[str] = None
+    sms_texto: Optional[str] = None
+    call_audio_url: Optional[str] = None
+
+    class Config:
+        from_attributes = True
+
+class ReporteFiltroRequest(BaseModel):
+    fecha_inicio: Optional[datetime] = None
+    fecha_fin: Optional[datetime] = None
+    contactabilidad: Optional[str] = None
+    codigo_otsac: Optional[str] = None
+    puesto_ranking: Optional[str] = None
+    gestor_id: Optional[int] = None
+    cartera_id: Optional[int] = None
