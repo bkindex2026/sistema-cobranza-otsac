@@ -50,14 +50,21 @@ class Deudor(Base):
     saldo_total = Column(Numeric(12, 2), nullable=False, default=0.00)
     ga_total_pendiente = Column(Numeric(12, 2), nullable=False, default=0.00)
     puesto_ranking = Column(String(50), nullable=False, default="MASIVA")
-    tramo_mora = Column(String(50), nullable=False, default="CORRIENTE")
+    tramo_mora = Column(String(120), nullable=False, default="CORRIENTE")
     telefonos = Column(Text, nullable=True)
     contactabilidad = Column(String(50), nullable=False, default="NO CONTACTADO")
+
+    rep_legal_dni = Column(String(20), nullable=True)
+    rep_legal_nombre = Column(String(200), nullable=True)
+    rep_legal_cargo = Column(String(100), nullable=True)
+    correos = Column(Text, nullable=True)
+    contactos_extra = Column(Text, nullable=True)
 
     cartera = relationship("Cartera", back_populates="deudores")
     gestor = relationship("Usuario", back_populates="deudores_asignados")
     gestiones = relationship("Gestion", back_populates="deudor", cascade="all, delete-orphan")
     periodos_detalle = relationship("DeudaDetalle", back_populates="deudor", cascade="all, delete-orphan")
+    afiliados_detalle = relationship("DeudaAfiliado", back_populates="deudor", cascade="all, delete-orphan")
     historial_cortes = relationship("DeudaHistorial", back_populates="deudor", cascade="all, delete-orphan")
 
 class DeudaDetalle(Base):
@@ -80,6 +87,26 @@ class DeudaDetalle(Base):
     fecha_ultima_actualizacion = Column(DateTime, default=datetime.utcnow)
 
     deudor = relationship("Deudor", back_populates="periodos_detalle")
+
+class DeudaAfiliado(Base):
+    __tablename__ = "deudas_afiliados"
+
+    id = Column(Integer, primary_key=True, index=True)
+    deudor_id = Column(Integer, ForeignKey("deudores.id"), index=True, nullable=False)
+    cartera_id = Column(Integer, ForeignKey("carteras.id"), index=True, nullable=False)
+    ruc = Column(String(20), index=True, nullable=False)
+    periodo = Column(String(30), index=True, nullable=False)
+    nro_planilla = Column(String(80), nullable=True)
+    dni = Column(String(30), nullable=True)
+    nombre_completo = Column(String(220), nullable=True)
+    salario = Column(Numeric(12, 2), nullable=False, default=0.00)
+    fondo = Column(Numeric(12, 2), nullable=False, default=0.00)
+    afp = Column(Numeric(12, 2), nullable=False, default=0.00)
+    total = Column(Numeric(12, 2), nullable=False, default=0.00)
+    tipo_deuda = Column(String(120), nullable=True)
+    fecha_registro = Column(DateTime, default=datetime.utcnow)
+
+    deudor = relationship("Deudor", back_populates="afiliados_detalle")
 
 class PagoAFPRegistrado(Base):
     __tablename__ = "pagos_afp_registrados"
@@ -128,6 +155,20 @@ class DeudaHistorial(Base):
     fecha_evento = Column(DateTime, default=datetime.utcnow)
 
     deudor = relationship("Deudor", back_populates="historial_cortes")
+
+class CargaFallida(Base):
+    __tablename__ = "cargas_fallidas"
+
+    id = Column(Integer, primary_key=True, index=True)
+    lote_id = Column(String(60), index=True, nullable=False)
+    tipo_carga = Column(String(40), nullable=False)
+    cartera_id = Column(Integer, nullable=True)
+    usuario_id = Column(Integer, ForeignKey("usuarios.id"), nullable=False)
+    fila_excel = Column(Integer, nullable=False)
+    ruc = Column(String(40), nullable=True)
+    valor_referencia = Column(String(150), nullable=True)
+    motivo_error = Column(Text, nullable=False)
+    fecha_registro = Column(DateTime, default=datetime.utcnow, index=True)
 
 class Gestion(Base):
     __tablename__ = "gestiones"

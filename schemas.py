@@ -84,6 +84,7 @@ class ScoringEmpresaOut(BaseModel):
     meses_en_deuda: int
     meses_parciales: int
     meses_con_ga: int
+    total_afiliados: int = 0
     periodos: List[DeudaDetalleOut] = []
 
 class DeudorOut(BaseModel):
@@ -99,6 +100,11 @@ class DeudorOut(BaseModel):
     tramo_mora: str
     telefonos: Optional[str] = None
     contactabilidad: str
+    rep_legal_dni: Optional[str] = None
+    rep_legal_nombre: Optional[str] = None
+    rep_legal_cargo: Optional[str] = None
+    correos: Optional[str] = None
+    contactos_extra: Optional[str] = None
 
     class Config:
         from_attributes = True
@@ -152,3 +158,13 @@ class HistorialFiltroRequest(BaseModel):
     cartera_id: Optional[int] = None
     ruc: Optional[str] = None
     estado_mes: Optional[str] = None
+
+class FallidasFiltroRequest(BaseModel):
+    tipo_carga: Optional[str] = None
+    fecha_inicio: Optional[datetime] = None
+    fecha_fin: Optional[datetime] = None
+
+class AfiliadosFiltroRequest(BaseModel):
+    cartera_id: Optional[int] = None
+    ruc: Optional[str] = None
+    periodo: Optional[str] = None

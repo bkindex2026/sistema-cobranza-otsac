@@ -1,5 +1,7 @@
 import io
 import os
+import re
+import uuid
 import pandas as pd
 from decimal import Decimal
 from typing import List, Optional
@@ -12,7 +14,8 @@ from sqlalchemy.orm import Session
 from database import engine, Base, SessionLocal, get_db
 from models import (
     Usuario, Cartera, Deudor, Gestion, AuditLog, RolEnum,
-    DeudaDetalle, PagoAFPRegistrado, PagoGARegistrado, DeudaHistorial
+    DeudaDetalle, DeudaAfiliado, PagoAFPRegistrado, PagoGARegistrado,
+    DeudaHistorial, CargaFallida
 )
 from schemas import (
     UsuarioCreate, UsuarioOut, UsuarioRolUpdate, UsuarioPasswordReset,
@@ -20,7 +23,7 @@ from schemas import (
     DeudorOut, AsignarDeudorRequest,
     DeudaDetalleOut, CambioEstadoMesRequest, ScoringEmpresaOut,
     GestionCreate, GestionOut,
-    ReporteFiltroRequest, HistorialFiltroRequest
+    ReporteFiltroRequest, HistorialFiltroRequest, FallidasFiltroRequest, AfiliadosFiltroRequest
 )
 from auth import (
     verify_password, get_password_hash, create_access_token, get_current_user
@@ -28,14 +31,12 @@ from auth import (
 
 Base.metadata.create_all(bind=engine)
 
-app = FastAPI(title="BI System OTSAC - Neon Edition", version="3.0.0")
+app = FastAPI(title="BI System OTSAC - Neon Edition", version="4.0.0")
 
 MASTER_ADMIN_EMAIL = "vtiburcioaliaga@gmail.com"
 ESTADOS_MES_VALIDOS = {"DEUDA", "PAGADO PARCIAL", "PAGADO", "PAGO CON GA"}
+REGEX_PERIODO_VALIDO = re.compile(r"^(19|20)\d{2}-(0[1-9]|1[0-2])$")
 
-# ------------------------------------------------------------------------------
-# SEED INICIAL AUTOMÁTICO: CREACIÓN DEL PRIMER ADMINISTRADOR SI DB ESTÁ VACÍA
-# ------------------------------------------------------------------------------
 @app.on_event("startup")
 def crear_admin_inicial():
     db = SessionLocal()
@@ -81,10 +82,18 @@ def registrar_auditoria(db: Session, usuario_id: int, accion: str, detalle: str)
     except Exception:
         db.rollback()
 
-def limpiar_monto(val) -> float:
+def limpiar_texto(val) -> str:
     if pd.isna(val) or val is None:
+        return ""
+    s = str(val).strip()
+    if s.lower() in ("nan", "none", "null", "nat"):
+        return ""
+    return s
+
+def limpiar_monto(val) -> float:
+    s = limpiar_texto(val).replace("S/", "").replace("$", "").strip()
+    if not s:
         return 0.0
-    s = str(val).replace("S/", "").replace("$", "").strip()
     if "," in s and "." in s:
         s = s.replace(",", "")
     elif "," in s:
@@ -94,22 +103,63 @@ def limpiar_monto(val) -> float:
     except ValueError:
         return 0.0
 
-def normalizar_periodo(val) -> str:
-    if pd.isna(val) or val is None:
-        return ""
-    s = str(val).strip()
-    if not s or s.lower() == "nan":
-        return ""
+def normalizar_periodo_estricto(val) -> Optional[str]:
+    """
+    Opción B: Convierte formatos inequívocos (201108, 2026-10-01 00:00:00, 2026/10, 2026-10)
+    a 'AAAA-MM' y valida estrictamente con regex. Devuelve None si es inválido o vacío.
+    """
+    s = limpiar_texto(val)
+    if not s:
+        return None
     if " " in s:
         s = s.split(" ")[0]
-    if len(s) >= 7 and s[4] == "-":
-        return s[:7]
+    s = s.replace("/", "-")
+    if s.endswith(".0"):
+        s = s[:-2]
+    candidato = ""
     if len(s) == 6 and s.isdigit():
-        return f"{s[:4]}-{s[4:]}"
-    return s
+        candidato = f"{s[:4]}-{s[4:]}"
+    elif len(s) >= 7 and s[4] == "-":
+        candidato = s[:7]
+    else:
+        return None
+    if REGEX_PERIODO_VALIDO.match(candidato):
+        return candidato
+    return None
+
+def formatear_telefono_afpnet(prefijo_raw, numero_raw) -> Optional[str]:
+    num = re.sub(r"\D", "", limpiar_texto(numero_raw))
+    pref = re.sub(r"\D", "", limpiar_texto(prefijo_raw))
+    if not num or num == "0" or len(num) < 6:
+        return None
+    if pref and pref != "0":
+        return f"{pref}-{num}"
+    return num
+
+def registrar_falla_carga(
+    db: Session,
+    lote_id: str,
+    tipo_carga: str,
+    cartera_id: Optional[int],
+    usuario_id: int,
+    fila_excel: int,
+    ruc: str,
+    valor_referencia: str,
+    motivo_error: str
+):
+    db.add(CargaFallida(
+        lote_id=lote_id,
+        tipo_carga=tipo_carga,
+        cartera_id=cartera_id,
+        usuario_id=usuario_id,
+        fila_excel=fila_excel,
+        ruc=(ruc or "")[:40],
+        valor_referencia=(valor_referencia or "")[:150],
+        motivo_error=motivo_error
+    ))
 
 def registrar_historial_mes(db: Session, det: DeudaDetalle, tipo_evento: str):
-    h = DeudaHistorial(
+    db.add(DeudaHistorial(
         deudor_id=det.deudor_id,
         cartera_id=det.cartera_id,
         ruc=det.ruc,
@@ -120,8 +170,7 @@ def registrar_historial_mes(db: Session, det: DeudaDetalle, tipo_evento: str):
         pagado_afp_acum=det.pagado_total,
         ga_pagado_acum=det.ga_pagado_monto,
         estado_mes=det.estado_mes
-    )
-    db.add(h)
+    ))
 
 def evaluar_estado_periodo(det: DeudaDetalle):
     m_orig = float(det.monto_original or 0)
@@ -233,7 +282,7 @@ def obtener_catalogo(current_user: Usuario = Depends(get_current_user)):
     return CATALOGO_OTSAC
 
 # ------------------------------------------------------------------------------
-# USUARIOS Y JERARQUÍA (GET, POST, PUT - OPCIÓN B)
+# USUARIOS Y JERARQUÍA
 # ------------------------------------------------------------------------------
 @app.get("/usuarios", response_model=List[UsuarioOut])
 def listar_usuarios(current_user: Usuario = Depends(get_current_user), db: Session = Depends(get_db)):
@@ -369,7 +418,7 @@ def resetear_password_usuario(
     return {"status": "ok", "message": f"Contraseña actualizada para {target.nombre}."}
 
 # ------------------------------------------------------------------------------
-# CARTERAS (GET y POST)
+# CARTERAS
 # ------------------------------------------------------------------------------
 @app.get("/carteras", response_model=List[CarteraOut])
 def listar_carteras(current_user: Usuario = Depends(get_current_user), db: Session = Depends(get_db)):
@@ -402,7 +451,7 @@ def crear_cartera(
     return nueva
 
 # ------------------------------------------------------------------------------
-# DEUDORES, DESGLOSE MENSUAL, SCORING Y MOTORES DE CARGA
+# DEUDORES, DESGLOSE MENSUAL, SCORING Y 6 MOTORES DE CARGA CON REPORTE DE FALLIDOS
 # ------------------------------------------------------------------------------
 @app.get("/deudores", response_model=List[DeudorOut])
 def listar_deudores(
@@ -445,6 +494,8 @@ def obtener_periodos_y_scoring(
         .order_by(DeudaDetalle.periodo.asc())
         .all()
     )
+    total_afiliados = db.query(DeudaAfiliado).filter(DeudaAfiliado.deudor_id == deudor.id).count()
+
     tot = len(periodos)
     pagados = sum(1 for p in periodos if p.estado_mes in ("PAGADO", "PAGO CON GA"))
     con_ga = sum(1 for p in periodos if p.estado_mes == "PAGO CON GA")
@@ -477,6 +528,7 @@ def obtener_periodos_y_scoring(
         "meses_en_deuda": en_deuda,
         "meses_parciales": parciales,
         "meses_con_ga": con_ga,
+        "total_afiliados": total_afiliados,
         "periodos": periodos
     }
 
@@ -557,34 +609,88 @@ def carga_turbo_otsac(
     if current_user.rol == RolEnum.GESTOR:
         raise HTTPException(status_code=403, detail="Acceso denegado.")
 
+    lote_id = f"{tipo.upper()}-{datetime.now().strftime('%Y%m%d%H%M%S')}-{uuid.uuid4().hex[:6].upper()}"
+
     try:
         df = leer_dataframe_archivo(file)
         procesados = 0
+        fallidos = 0
 
+        # Pre-cargar mapa de RUC existentes en esta cartera para velocidad O(1)
+        deudores_cartera = db.query(Deudor).filter(Deudor.cartera_id == cartera_id).all()
+        mapa_deudores = {d.ruc.strip(): d for d in deudores_cartera}
+
+        # ======================================================================
+        # MOTOR 2: DEUDA CONSOLIDADA DESDE REPORTE DE AFILIADOS (DETALLE_AFILIADOS)
+        # Col A[0]=RUC, Col E[4]=DESCR_TIP_DEU, Col F[5]=PERIODO_DEVENGUE (AAAAMM),
+        # Col H[7]=PLANILLA, Col I[8]=DNI, Col K-M[10-12]=APELLIDOS/NOMBRES,
+        # Col R[17]=SALARIO, Col S[18]=FONDO, Col T[19]=AFP
+        # ======================================================================
         if tipo == "deuda":
-            # Agrupar por RUC + PERIODO dentro del archivo cargado
             agrupado_por_ruc = {}
-            for _, row in df.iterrows():
+            afiliados_por_ruc_periodo = {}
+            tramo_por_ruc = {}
+
+            for idx_row, row in df.iterrows():
+                fila_excel = idx_row + 2
                 vals = list(row.values)
-                ruc = str(vals[0]).strip() if len(vals) > 0 and pd.notna(vals[0]) else ""
-                if not ruc or ruc.lower() == "nan":
+                ruc = limpiar_texto(vals[0]) if len(vals) > 0 else ""
+                if not ruc or len(ruc) != 11 or not ruc.isdigit():
+                    registrar_falla_carga(db, lote_id, "DEUDA_AFILIADOS", cartera_id, current_user.id, fila_excel, ruc, "", "RUC inválido (debe tener 11 dígitos)")
+                    fallidos += 1
                     continue
-                periodo = normalizar_periodo(vals[1]) if len(vals) > 1 else ""
+
+                if ruc not in mapa_deudores:
+                    registrar_falla_carga(db, lote_id, "DEUDA_AFILIADOS", cartera_id, current_user.id, fila_excel, ruc, "", "RUC no registrado previamente en el Padrón de esta cartera")
+                    fallidos += 1
+                    continue
+
+                raw_per = limpiar_texto(vals[5]) if len(vals) > 5 else ""
+                periodo = normalizar_periodo_estricto(raw_per)
                 if not periodo:
-                    periodo = "GENERAL"
-                m_fondo = limpiar_monto(vals[2]) if len(vals) > 2 else 0.0
-                m_afp = limpiar_monto(vals[3]) if len(vals) > 3 else 0.0
+                    registrar_falla_carga(db, lote_id, "DEUDA_AFILIADOS", cartera_id, current_user.id, fila_excel, ruc, raw_per, "Formato de mes inválido en Columna F (debe ser AAAAMM o AAAA-MM)")
+                    fallidos += 1
+                    continue
+
+                m_fondo = limpiar_monto(vals[18]) if len(vals) > 18 else 0.0
+                m_afp = limpiar_monto(vals[19]) if len(vals) > 19 else 0.0
+                if (m_fondo + m_afp) <= 0:
+                    registrar_falla_carga(db, lote_id, "DEUDA_AFILIADOS", cartera_id, current_user.id, fila_excel, ruc, periodo, "Monto de Fondo + AFP igual o menor a 0")
+                    fallidos += 1
+                    continue
+
+                tipo_deuda = limpiar_texto(vals[4]) if len(vals) > 4 else ""
+                if tipo_deuda:
+                    tramo_por_ruc[ruc] = tipo_deuda
+
+                planilla = limpiar_texto(vals[7]) if len(vals) > 7 else ""
+                dni_af = limpiar_texto(vals[8]) if len(vals) > 8 else ""
+                ap1 = limpiar_texto(vals[10]) if len(vals) > 10 else ""
+                ap2 = limpiar_texto(vals[11]) if len(vals) > 11 else ""
+                nom = limpiar_texto(vals[12]) if len(vals) > 12 else ""
+                nombre_af = " ".join([x for x in [ap1, ap2, nom] if x]).strip()
+                salario = limpiar_monto(vals[17]) if len(vals) > 17 else 0.0
 
                 agrupado_por_ruc.setdefault(ruc, {})
-                if periodo not in agrupado_por_ruc[ruc]:
-                    agrupado_por_ruc[ruc][periodo] = {"fondo": 0.0, "afp": 0.0}
+                agrupado_por_ruc[ruc].setdefault(periodo, {"fondo": 0.0, "afp": 0.0})
                 agrupado_por_ruc[ruc][periodo]["fondo"] = round(agrupado_por_ruc[ruc][periodo]["fondo"] + m_fondo, 2)
                 agrupado_por_ruc[ruc][periodo]["afp"] = round(agrupado_por_ruc[ruc][periodo]["afp"] + m_afp, 2)
 
+                afiliados_por_ruc_periodo.setdefault((ruc, periodo), []).append({
+                    "nro_planilla": planilla,
+                    "dni": dni_af,
+                    "nombre_completo": nombre_af,
+                    "salario": salario,
+                    "fondo": m_fondo,
+                    "afp": m_afp,
+                    "total": round(m_fondo + m_afp, 2),
+                    "tipo_deuda": tipo_deuda
+                })
+
             for ruc, periodos_nuevos in agrupado_por_ruc.items():
-                deudor = db.query(Deudor).filter(Deudor.cartera_id == cartera_id, Deudor.ruc == ruc).first()
-                if not deudor:
-                    continue
+                deudor = mapa_deudores[ruc]
+                if ruc in tramo_por_ruc:
+                    deudor.tramo_mora = tramo_por_ruc[ruc][:120]
 
                 existentes = (
                     db.query(DeudaDetalle)
@@ -593,7 +699,7 @@ def carga_turbo_otsac(
                 )
                 mapa_existentes = {e.periodo: e for e in existentes}
 
-                # 1. Instantánea histórica previa de los periodos activos de este RUC en esta cartera
+                # Instantánea de corte previo y conciliación de periodos ausentes solo para este RUC en esta cartera
                 for e in existentes:
                     registrar_historial_mes(db, e, "CIERRE_CORTE")
                     if e.periodo not in periodos_nuevos and e.estado_mes in ("DEUDA", "PAGADO PARCIAL"):
@@ -601,7 +707,12 @@ def carga_turbo_otsac(
                         e.fecha_ultima_actualizacion = datetime.utcnow()
                         registrar_historial_mes(db, e, "CONCILIADO_PAGADO_CORTE")
 
-                # 2. Actualizar o insertar los periodos vigentes del nuevo Excel
+                # Reemplazar detalle de afiliados vigentes de este RUC en esta cartera
+                db.query(DeudaAfiliado).filter(
+                    DeudaAfiliado.deudor_id == deudor.id,
+                    DeudaAfiliado.cartera_id == cartera_id
+                ).delete()
+
                 for per, montos in periodos_nuevos.items():
                     f_val = montos["fondo"]
                     a_val = montos["afp"]
@@ -628,73 +739,159 @@ def carga_turbo_otsac(
                     registrar_historial_mes(db, det, "CARGA_DEUDA")
                     procesados += 1
 
+                    for af_item in afiliados_por_ruc_periodo.get((ruc, per), []):
+                        db.add(DeudaAfiliado(
+                            deudor_id=deudor.id,
+                            cartera_id=cartera_id,
+                            ruc=ruc,
+                            periodo=per,
+                            nro_planilla=af_item["nro_planilla"],
+                            dni=af_item["dni"],
+                            nombre_completo=af_item["nombre_completo"],
+                            salario=Decimal(f"{af_item['salario']:.2f}"),
+                            fondo=Decimal(f"{af_item['fondo']:.2f}"),
+                            afp=Decimal(f"{af_item['afp']:.2f}"),
+                            total=Decimal(f"{af_item['total']:.2f}"),
+                            tipo_deuda=af_item["tipo_deuda"]
+                        ))
+
                 recalcular_saldos_deudor(db, deudor)
 
             db.commit()
-            registrar_auditoria(db, current_user.id, "CARGA_DEUDA_PERIODOS", f"{procesados} periodos procesados en Cartera {cartera_id}.")
-            return {"status": "éxito", "tipo": tipo, "procesados": procesados}
+            registrar_auditoria(db, current_user.id, "CARGA_DEUDA_AFILIADOS", f"Lote {lote_id}: {procesados} periodos consolidados, {fallidos} filas rechazadas.")
+            return {"status": "éxito", "tipo": tipo, "procesados": procesados, "fallidos": fallidos, "lote_id": lote_id}
 
-        # Flujos estándar para padron, afpnet y masiva
-        for _, row in df.iterrows():
+        # ======================================================================
+        # MOTOR 1 (PADRÓN), MOTOR 3 (CONTACTOS AFPNET 45 COLS), MOTOR 4 (MASIVA)
+        # ======================================================================
+        for idx_row, row in df.iterrows():
+            fila_excel = idx_row + 2
             vals = list(row.values)
-            ruc = str(vals[0]).strip() if len(vals) > 0 and pd.notna(vals[0]) else ""
-            if not ruc or ruc.lower() == "nan":
+            ruc = limpiar_texto(vals[0]) if len(vals) > 0 else ""
+
+            if not ruc or len(ruc) != 11 or not ruc.isdigit():
+                registrar_falla_carga(db, lote_id, tipo.upper(), cartera_id, current_user.id, fila_excel, ruc, "", "RUC inválido (debe tener 11 dígitos)")
+                fallidos += 1
                 continue
 
-            deudor = db.query(Deudor).filter(Deudor.cartera_id == cartera_id, Deudor.ruc == ruc).first()
+            deudor = mapa_deudores.get(ruc)
 
             if tipo == "padron":
-                nombre = str(vals[1]).strip() if len(vals) > 1 and pd.notna(vals[1]) else "SIN NOMBRE"
-                tramo = str(vals[2]).strip() if len(vals) > 2 and pd.notna(vals[2]) else "GENERAL"
+                nombre = limpiar_texto(vals[1]) if len(vals) > 1 else ""
+                if not nombre:
+                    registrar_falla_carga(db, lote_id, "PADRON", cartera_id, current_user.id, fila_excel, ruc, "", "Razón Social vacía en Columna B")
+                    fallidos += 1
+                    continue
+                tramo = limpiar_texto(vals[2]) if len(vals) > 2 else "GENERAL"
                 if not deudor:
-                    deudor = Deudor(cartera_id=cartera_id, ruc=ruc, nombre=nombre, tramo_mora=tramo, estado="ACTIVO")
+                    deudor = Deudor(cartera_id=cartera_id, ruc=ruc, nombre=nombre[:200], tramo_mora=tramo[:120], estado="ACTIVO")
                     db.add(deudor)
+                    mapa_deudores[ruc] = deudor
                 else:
-                    deudor.nombre = nombre
-                    deudor.tramo_mora = tramo
+                    deudor.nombre = nombre[:200]
+                    deudor.tramo_mora = tramo[:120]
                 procesados += 1
 
-            elif tipo == "afpnet" and deudor:
-                indices = [19, 20, 25, 26, 31, 32, 38, 39]
-                fonos = []
-                for idx in indices:
-                    if len(vals) > idx and pd.notna(vals[idx]):
-                        f_str = str(vals[idx]).strip()
-                        if len(f_str) > 6 and f_str.lower() != "nan":
-                            fonos.append(f_str)
-                if fonos:
-                    existentes = set(deudor.telefonos.split(",")) if deudor.telefonos else set()
-                    existentes.update(fonos)
-                    deudor.telefonos = ",".join([x for x in existentes if x])
+            elif tipo == "afpnet":
+                if not deudor:
+                    registrar_falla_carga(db, lote_id, "AFPNET_CONTACTOS", cartera_id, current_user.id, fila_excel, ruc, "", "RUC no registrado en el Padrón de esta cartera")
+                    fallidos += 1
+                    continue
+
+                # 1. Teléfonos limpios (Celulares + Fijos con prefijo)
+                fonos_nuevos = []
+                pares_fonos = [
+                    (None, 19), (20, 21),   # Empresa: Celular T[19], Prefijo U[20] + Fijo V[21]
+                    (None, 25), (26, 27),   # Rep Legal: Celular Z[25], Prefijo AA[26] + Fijo AB[27]
+                    (None, 33), (34, 35),   # Adm: Celular AH[33], Prefijo AI[34] + Fijo AJ[35]
+                    (None, 40), (41, 42)    # Contacto: Celular AO[40], Prefijo AP[41] + Fijo AQ[42]
+                ]
+                for idx_pref, idx_num in pares_fonos:
+                    val_num = vals[idx_num] if len(vals) > idx_num else None
+                    val_pref = vals[idx_pref] if (idx_pref is not None and len(vals) > idx_pref) else None
+                    tel_limpio = formatear_telefono_afpnet(val_pref, val_num)
+                    if tel_limpio:
+                        fonos_nuevos.append(tel_limpio)
+
+                if fonos_nuevos:
+                    existentes_tel = [x.strip() for x in (deudor.telefonos or "").split(",") if x.strip()]
+                    for fn in fonos_nuevos:
+                        if fn not in existentes_tel:
+                            existentes_tel.append(fn)
+                    deudor.telefonos = ",".join(existentes_tel)
+
+                # 2. Representante Legal (DNI Col X[23], Nombre Col Y[24], Cargo Col AD[29])
+                rep_dni = limpiar_texto(vals[23]) if len(vals) > 23 else ""
+                rep_nom = limpiar_texto(vals[24]) if len(vals) > 24 else ""
+                rep_car = limpiar_texto(vals[29]) if len(vals) > 29 else ""
+                if rep_dni:
+                    deudor.rep_legal_dni = rep_dni[:20]
+                if rep_nom:
+                    deudor.rep_legal_nombre = rep_nom[:200]
+                if rep_car:
+                    deudor.rep_legal_cargo = rep_car[:100]
+
+                # 3. Administrador (AF[31], AG[32]) y Contacto (AM[38], AN[39], AS[44])
+                extras = []
+                adm_dni = limpiar_texto(vals[31]) if len(vals) > 31 else ""
+                adm_nom = limpiar_texto(vals[32]) if len(vals) > 32 else ""
+                if adm_nom and adm_nom.upper() != rep_nom.upper():
+                    extras.append(f"ADM: {adm_nom} (DNI: {adm_dni or 'S/N'})")
+
+                con_dni = limpiar_texto(vals[38]) if len(vals) > 38 else ""
+                con_nom = limpiar_texto(vals[39]) if len(vals) > 39 else ""
+                con_car = limpiar_texto(vals[44]) if len(vals) > 44 else ""
+                if con_nom and con_nom.upper() not in (rep_nom.upper(), adm_nom.upper()):
+                    extras.append(f"CONTACTO ({con_car or 'General'}): {con_nom} (DNI: {con_dni or 'S/N'})")
+
+                if extras:
+                    deudor.contactos_extra = " | ".join(extras)
+
+                # 4. Correos Electrónicos deduplicados (AC[28], AK[36], AR[43])
+                correos_exist = [c.strip().lower() for c in (deudor.correos or "").split(",") if c.strip()]
+                for idx_mail in (28, 36, 43):
+                    if len(vals) > idx_mail:
+                        mail_raw = limpiar_texto(vals[idx_mail]).lower()
+                        if "@" in mail_raw and "." in mail_raw and mail_raw not in correos_exist:
+                            correos_exist.append(mail_raw)
+                if correos_exist:
+                    deudor.correos = ", ".join(correos_exist)
+
                 procesados += 1
 
-            elif tipo == "masiva" and deudor:
-                cod = str(vals[1]).strip() if len(vals) > 1 else ""
+            elif tipo == "masiva":
+                if not deudor:
+                    registrar_falla_carga(db, lote_id, "MASIVA", cartera_id, current_user.id, fila_excel, ruc, "", "RUC no registrado en el Padrón de esta cartera")
+                    fallidos += 1
+                    continue
+                cod = limpiar_texto(vals[1]) if len(vals) > 1 else ""
                 cat = CATALOGO_OTSAC.get(cod)
-                if cat:
-                    obs = str(vals[6]).strip() if len(vals) > 6 and pd.notna(vals[6]) else "Carga Masiva"
-                    g = Gestion(
-                        deudor_id=deudor.id,
-                        gestor_id=current_user.id,
-                        codigo_otsac=cod,
-                        tipo_afp=cat["tipo"],
-                        codigo_afp=cat["afp"],
-                        efectividad=cat["efectividad"],
-                        comentario_o_observacion=obs,
-                        canal="Masiva"
-                    )
-                    db.add(g)
-                    procesados += 1
+                if not cat:
+                    registrar_falla_carga(db, lote_id, "MASIVA", cartera_id, current_user.id, fila_excel, ruc, cod, "Código OTSAC inválido en Columna B")
+                    fallidos += 1
+                    continue
+                obs = limpiar_texto(vals[6]) if len(vals) > 6 else "Carga Masiva"
+                db.add(Gestion(
+                    deudor_id=deudor.id,
+                    gestor_id=current_user.id,
+                    codigo_otsac=cod,
+                    tipo_afp=cat["tipo"],
+                    codigo_afp=cat["afp"],
+                    efectividad=cat["efectividad"],
+                    comentario_o_observacion=obs or "Carga Masiva",
+                    canal="Masiva"
+                ))
+                procesados += 1
 
         db.commit()
-        registrar_auditoria(db, current_user.id, f"CARGA_{tipo.upper()}", f"{procesados} filas en Cartera {cartera_id}.")
-        return {"status": "éxito", "tipo": tipo, "procesados": procesados}
+        registrar_auditoria(db, current_user.id, f"CARGA_{tipo.upper()}", f"Lote {lote_id}: {procesados} procesados, {fallidos} fallidos.")
+        return {"status": "éxito", "tipo": tipo, "procesados": procesados, "fallidos": fallidos, "lote_id": lote_id}
     except Exception as e:
         db.rollback()
         raise HTTPException(status_code=500, detail=f"Error procesando archivo: {str(e)}")
 
 # ------------------------------------------------------------------------------
-# MOTORES DE CARGA ACUMULATIVA DE PAGOS (AFP Y GASTOS ADMINISTRATIVOS GA)
+# MOTORES DE CARGA ACUMULATIVA DE PAGOS (AFP Y GA) CON VALIDADOR DE MES Y FALLIDOS
 # ------------------------------------------------------------------------------
 @app.post("/cargas/pagos-afp")
 def cargar_pagos_afp_acumulativo(
@@ -705,6 +902,8 @@ def cargar_pagos_afp_acumulativo(
     if current_user.rol not in [RolEnum.ADMINISTRADOR, RolEnum.SUPERVISOR]:
         raise HTTPException(status_code=403, detail="Solo Supervisor o Administrador cargan pagos.")
 
+    lote_id = f"PAGOS-AFP-{datetime.now().strftime('%Y%m%d%H%M%S')}-{uuid.uuid4().hex[:6].upper()}"
+
     try:
         df = leer_dataframe_archivo(file)
         carteras_db = db.query(Cartera).all()
@@ -712,39 +911,58 @@ def cargar_pagos_afp_acumulativo(
 
         nuevos = 0
         omitidos_duplicados = 0
-        omitidos_sin_match = 0
+        fallidos = 0
         deudores_afectados = {}
 
-        for _, row in df.iterrows():
+        for idx_row, row in df.iterrows():
+            fila_excel = idx_row + 2
             vals = list(row.values)
-            if len(vals) < 19:
-                omitidos_sin_match += 1
+
+            planilla = limpiar_texto(vals[2]) if len(vals) > 2 else ""
+            raw_dev = limpiar_texto(vals[3]) if len(vals) > 3 else ""
+            ruc = limpiar_texto(vals[5]) if len(vals) > 5 else ""
+            ticket = limpiar_texto(vals[7]) if len(vals) > 7 else ""
+            fecha_pago = limpiar_texto(vals[14]) if len(vals) > 14 else ""
+            m_fondo = limpiar_monto(vals[15]) if len(vals) > 15 else 0.0
+            m_afp = limpiar_monto(vals[16]) if len(vals) > 16 else 0.0
+            cartera_nombre = limpiar_texto(vals[18]).upper() if len(vals) > 18 else ""
+
+            if not ruc or len(ruc) != 11 or not ruc.isdigit():
+                registrar_falla_carga(db, lote_id, "PAGOS_AFP", None, current_user.id, fila_excel, ruc, raw_dev, "RUC inválido en Columna F")
+                fallidos += 1
                 continue
 
-            planilla = str(vals[2]).strip() if pd.notna(vals[2]) else ""
-            devengue = normalizar_periodo(vals[3])
-            ruc = str(vals[5]).strip() if pd.notna(vals[5]) else ""
-            ticket = str(vals[7]).strip() if pd.notna(vals[7]) else ""
-            fecha_pago = str(vals[14]).strip() if pd.notna(vals[14]) else ""
-            m_fondo = limpiar_monto(vals[15])
-            m_afp = limpiar_monto(vals[16])
-            cartera_nombre = str(vals[18]).strip().upper() if pd.notna(vals[18]) else ""
+            devengue = normalizar_periodo_estricto(raw_dev)
+            if not devengue:
+                registrar_falla_carga(db, lote_id, "PAGOS_AFP", None, current_user.id, fila_excel, ruc, raw_dev, "Formato de Devengue inválido en Columna D (debe ser AAAA-MM)")
+                fallidos += 1
+                continue
 
-            if not ruc or not devengue or not cartera_nombre or (m_fondo + m_afp) <= 0:
-                omitidos_sin_match += 1
+            if not cartera_nombre:
+                registrar_falla_carga(db, lote_id, "PAGOS_AFP", None, current_user.id, fila_excel, ruc, devengue, "Falta nombre de Cartera en Columna S")
+                fallidos += 1
                 continue
 
             cartera = mapa_carteras.get(cartera_nombre)
             if not cartera:
-                omitidos_sin_match += 1
+                registrar_falla_carga(db, lote_id, "PAGOS_AFP", None, current_user.id, fila_excel, ruc, cartera_nombre, f"Cartera '{cartera_nombre}' no existe en el sistema")
+                fallidos += 1
                 continue
+
             if current_user.rol == RolEnum.SUPERVISOR and cartera.supervisor_id != current_user.id:
-                omitidos_sin_match += 1
+                registrar_falla_carga(db, lote_id, "PAGOS_AFP", cartera.id, current_user.id, fila_excel, ruc, cartera_nombre, "Cartera asignada a otro Supervisor")
+                fallidos += 1
+                continue
+
+            if (m_fondo + m_afp) <= 0:
+                registrar_falla_carga(db, lote_id, "PAGOS_AFP", cartera.id, current_user.id, fila_excel, ruc, devengue, "Monto pagado Fondo + AFP igual o menor a 0")
+                fallidos += 1
                 continue
 
             deudor = db.query(Deudor).filter(Deudor.cartera_id == cartera.id, Deudor.ruc == ruc).first()
             if not deudor:
-                omitidos_sin_match += 1
+                registrar_falla_carga(db, lote_id, "PAGOS_AFP", cartera.id, current_user.id, fila_excel, ruc, devengue, f"RUC no registrado en cartera '{cartera.nombre_cartera}'")
+                fallidos += 1
                 continue
 
             llave = f"{planilla}|{ticket}|{devengue}|{ruc}|{cartera.id}"
@@ -754,7 +972,7 @@ def cargar_pagos_afp_acumulativo(
                 continue
 
             m_tot = round(m_fondo + m_afp, 2)
-            reg_pago = PagoAFPRegistrado(
+            db.add(PagoAFPRegistrado(
                 llave_unica=llave,
                 deudor_id=deudor.id,
                 cartera_id=cartera.id,
@@ -766,8 +984,7 @@ def cargar_pagos_afp_acumulativo(
                 monto_fondo=Decimal(f"{m_fondo:.2f}"),
                 monto_afp=Decimal(f"{m_afp:.2f}"),
                 monto_total=Decimal(f"{m_tot:.2f}")
-            )
-            db.add(reg_pago)
+            ))
 
             det = (
                 db.query(DeudaDetalle)
@@ -809,13 +1026,14 @@ def cargar_pagos_afp_acumulativo(
         db.commit()
         registrar_auditoria(
             db, current_user.id, "CARGA_PAGOS_AFP",
-            f"Nuevos: {nuevos}, Duplicados omitidos: {omitidos_duplicados}, Sin cruce: {omitidos_sin_match}."
+            f"Lote {lote_id}: Nuevos={nuevos}, Duplicados={omitidos_duplicados}, Fallidos={fallidos}."
         )
         return {
             "status": "éxito",
             "nuevos": nuevos,
             "omitidos_duplicados": omitidos_duplicados,
-            "omitidos_sin_match": omitidos_sin_match
+            "fallidos": fallidos,
+            "lote_id": lote_id
         }
     except Exception as e:
         db.rollback()
@@ -830,6 +1048,8 @@ def cargar_pagos_ga_acumulativo(
     if current_user.rol not in [RolEnum.ADMINISTRADOR, RolEnum.SUPERVISOR]:
         raise HTTPException(status_code=403, detail="Solo Supervisor o Administrador cargan pagos GA.")
 
+    lote_id = f"PAGOS-GA-{datetime.now().strftime('%Y%m%d%H%M%S')}-{uuid.uuid4().hex[:6].upper()}"
+
     try:
         df = leer_dataframe_archivo(file)
         carteras_db = db.query(Cartera).all()
@@ -837,36 +1057,55 @@ def cargar_pagos_ga_acumulativo(
 
         nuevos = 0
         omitidos_duplicados = 0
-        omitidos_sin_match = 0
+        fallidos = 0
         deudores_afectados = {}
 
-        for _, row in df.iterrows():
+        for idx_row, row in df.iterrows():
+            fila_excel = idx_row + 2
             vals = list(row.values)
-            if len(vals) < 4:
-                omitidos_sin_match += 1
+
+            ruc = limpiar_texto(vals[0]) if len(vals) > 0 else ""
+            raw_dev = limpiar_texto(vals[1]) if len(vals) > 1 else ""
+            cartera_nombre = limpiar_texto(vals[2]).upper() if len(vals) > 2 else ""
+            m_ga = limpiar_monto(vals[3]) if len(vals) > 3 else 0.0
+            fecha_pago = limpiar_texto(vals[4]) if len(vals) > 4 else ""
+
+            if not ruc or len(ruc) != 11 or not ruc.isdigit():
+                registrar_falla_carga(db, lote_id, "PAGOS_GA", None, current_user.id, fila_excel, ruc, raw_dev, "RUC inválido en Columna A")
+                fallidos += 1
                 continue
 
-            ruc = str(vals[0]).strip() if pd.notna(vals[0]) else ""
-            devengue = normalizar_periodo(vals[1])
-            cartera_nombre = str(vals[2]).strip().upper() if pd.notna(vals[2]) else ""
-            m_ga = limpiar_monto(vals[3])
-            fecha_pago = str(vals[4]).strip() if len(vals) > 4 and pd.notna(vals[4]) else ""
+            devengue = normalizar_periodo_estricto(raw_dev)
+            if not devengue:
+                registrar_falla_carga(db, lote_id, "PAGOS_GA", None, current_user.id, fila_excel, ruc, raw_dev, "Formato de Devengue inválido en Columna B (debe ser AAAA-MM)")
+                fallidos += 1
+                continue
 
-            if not ruc or not devengue or not cartera_nombre or m_ga <= 0:
-                omitidos_sin_match += 1
+            if not cartera_nombre:
+                registrar_falla_carga(db, lote_id, "PAGOS_GA", None, current_user.id, fila_excel, ruc, devengue, "Falta nombre de Cartera en Columna C")
+                fallidos += 1
                 continue
 
             cartera = mapa_carteras.get(cartera_nombre)
             if not cartera:
-                omitidos_sin_match += 1
+                registrar_falla_carga(db, lote_id, "PAGOS_GA", None, current_user.id, fila_excel, ruc, cartera_nombre, f"Cartera '{cartera_nombre}' no existe en el sistema")
+                fallidos += 1
                 continue
+
             if current_user.rol == RolEnum.SUPERVISOR and cartera.supervisor_id != current_user.id:
-                omitidos_sin_match += 1
+                registrar_falla_carga(db, lote_id, "PAGOS_GA", cartera.id, current_user.id, fila_excel, ruc, cartera_nombre, "Cartera asignada a otro Supervisor")
+                fallidos += 1
+                continue
+
+            if m_ga <= 0:
+                registrar_falla_carga(db, lote_id, "PAGOS_GA", cartera.id, current_user.id, fila_excel, ruc, devengue, "Monto GA pagado igual o menor a 0 en Columna D")
+                fallidos += 1
                 continue
 
             deudor = db.query(Deudor).filter(Deudor.cartera_id == cartera.id, Deudor.ruc == ruc).first()
             if not deudor:
-                omitidos_sin_match += 1
+                registrar_falla_carga(db, lote_id, "PAGOS_GA", cartera.id, current_user.id, fila_excel, ruc, devengue, f"RUC no registrado en cartera '{cartera.nombre_cartera}'")
+                fallidos += 1
                 continue
 
             llave = f"{ruc}|{devengue}|{cartera.id}|{m_ga:.2f}|{fecha_pago}"
@@ -875,7 +1114,7 @@ def cargar_pagos_ga_acumulativo(
                 omitidos_duplicados += 1
                 continue
 
-            reg_ga = PagoGARegistrado(
+            db.add(PagoGARegistrado(
                 llave_unica=llave,
                 deudor_id=deudor.id,
                 cartera_id=cartera.id,
@@ -883,8 +1122,7 @@ def cargar_pagos_ga_acumulativo(
                 periodo=devengue,
                 monto_ga=Decimal(f"{m_ga:.2f}"),
                 fecha_pago=fecha_pago
-            )
-            db.add(reg_ga)
+            ))
 
             det = (
                 db.query(DeudaDetalle)
@@ -922,20 +1160,100 @@ def cargar_pagos_ga_acumulativo(
         db.commit()
         registrar_auditoria(
             db, current_user.id, "CARGA_PAGOS_GA",
-            f"Nuevos GA: {nuevos}, Duplicados omitidos: {omitidos_duplicados}, Sin cruce: {omitidos_sin_match}."
+            f"Lote {lote_id}: Nuevos GA={nuevos}, Duplicados={omitidos_duplicados}, Fallidos={fallidos}."
         )
         return {
             "status": "éxito",
             "nuevos": nuevos,
             "omitidos_duplicados": omitidos_duplicados,
-            "omitidos_sin_match": omitidos_sin_match
+            "fallidos": fallidos,
+            "lote_id": lote_id
         }
     except Exception as e:
         db.rollback()
         raise HTTPException(status_code=500, detail=f"Error procesando Pagos GA: {str(e)}")
 
 # ------------------------------------------------------------------------------
-# GESTIONES Y MONITOR DE AUDITORÍA (GET y POST)
+# DESCARGA DE REPORTE DE CARGAS FALLIDAS (INMEDIATO POR LOTE Y POR FILTRO)
+# ------------------------------------------------------------------------------
+@app.get("/cargas/fallidas/{lote_id}/excel")
+def descargar_fallidas_por_lote(
+    lote_id: str,
+    current_user: Usuario = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    if current_user.rol == RolEnum.GESTOR:
+        raise HTTPException(status_code=403, detail="Acceso denegado.")
+
+    query = db.query(CargaFallida).filter(CargaFallida.lote_id == lote_id)
+    if current_user.rol == RolEnum.SUPERVISOR:
+        query = query.filter(CargaFallida.usuario_id == current_user.id)
+
+    filas = []
+    for f in query.order_by(CargaFallida.fila_excel.asc()).all():
+        filas.append({
+            "LOTE_ID": f.lote_id,
+            "TIPO_CARGA": f.tipo_carga,
+            "FILA_EXCEL": f.fila_excel,
+            "RUC": f.ruc or "",
+            "VALOR_OBSERVADO": f.valor_referencia or "",
+            "MOTIVO_ERROR": f.motivo_error,
+            "FECHA_CARGA": f.fecha_registro.strftime("%Y-%m-%d %H:%M:%S") if f.fecha_registro else ""
+        })
+
+    output = io.BytesIO()
+    with pd.ExcelWriter(output, engine="openpyxl") as writer:
+        pd.DataFrame(filas).to_excel(writer, index=False, sheet_name="Cargas_Fallidas")
+    output.seek(0)
+    return StreamingResponse(
+        output,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f"attachment; filename=Fallidas_{lote_id}.xlsx"}
+    )
+
+@app.post("/reportes/exportar-fallidas")
+def exportar_fallidas_historico(
+    filtro: FallidasFiltroRequest,
+    current_user: Usuario = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    if current_user.rol == RolEnum.GESTOR:
+        raise HTTPException(status_code=403, detail="Acceso denegado.")
+
+    query = db.query(CargaFallida)
+    if current_user.rol == RolEnum.SUPERVISOR:
+        query = query.filter(CargaFallida.usuario_id == current_user.id)
+    if filtro.tipo_carga:
+        query = query.filter(CargaFallida.tipo_carga == filtro.tipo_carga.strip().upper())
+    if filtro.fecha_inicio and filtro.fecha_fin:
+        query = query.filter(CargaFallida.fecha_registro.between(filtro.fecha_inicio, filtro.fecha_fin))
+
+    filas = []
+    for f in query.order_by(CargaFallida.fecha_registro.desc(), CargaFallida.fila_excel.asc()).limit(10000).all():
+        filas.append({
+            "FECHA_CARGA": f.fecha_registro.strftime("%Y-%m-%d %H:%M:%S") if f.fecha_registro else "",
+            "LOTE_ID": f.lote_id,
+            "TIPO_CARGA": f.tipo_carga,
+            "CARTERA_ID": f.cartera_id or "",
+            "FILA_EXCEL": f.fila_excel,
+            "RUC": f.ruc or "",
+            "VALOR_OBSERVADO": f.valor_referencia or "",
+            "MOTIVO_ERROR": f.motivo_error
+        })
+
+    output = io.BytesIO()
+    with pd.ExcelWriter(output, engine="openpyxl") as writer:
+        pd.DataFrame(filas).to_excel(writer, index=False, sheet_name="Historico_Fallidas")
+    output.seek(0)
+    filename = f"Reporte_Cargas_Fallidas_{datetime.now().strftime('%Y%m%d_%H%M%S')}.xlsx"
+    return StreamingResponse(
+        output,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f"attachment; filename={filename}"}
+    )
+
+# ------------------------------------------------------------------------------
+# GESTIONES Y MONITOR DE AUDITORÍA
 # ------------------------------------------------------------------------------
 @app.get("/gestiones", response_model=List[GestionOut])
 def listar_gestiones(
@@ -995,7 +1313,7 @@ def registrar_gestion(
     return nueva
 
 # ------------------------------------------------------------------------------
-# MOTOR DE REPORTES DINÁMICOS Y EXPORTACIÓN DE HISTORIAL DE PERIODOS/SCORING
+# REPORTES DINÁMICOS: GESTIONES, HISTORIAL/SCORING Y AFILIADOS BAJO DEMANDA
 # ------------------------------------------------------------------------------
 @app.post("/reportes/exportar-excel")
 def exportar_reporte_excel(
@@ -1037,6 +1355,9 @@ def exportar_reporte_excel(
             "RANKING": d.puesto_ranking,
             "DEUDA_AFP": float(d.saldo_total),
             "HONORARIOS_GA": float(d.ga_total_pendiente),
+            "REP_LEGAL_DNI": d.rep_legal_dni or "",
+            "REP_LEGAL_NOMBRE": d.rep_legal_nombre or "",
+            "CORREOS": d.correos or "",
             "TELEFONOS": d.telefonos or "",
             "GESTOR": u.nombre,
             "FEC_GESTION": g.fec_gestion.strftime("%Y-%m-%d %H:%M:%S") if g.fec_gestion else "",
@@ -1171,6 +1492,61 @@ def exportar_historial_periodos(
     output.seek(0)
     filename = f"Historial_Periodos_Scoring_{datetime.now().strftime('%Y%m%d_%H%M%S')}.xlsx"
     registrar_auditoria(db, current_user.id, "EXPORTAR_HISTORIAL_PERIODOS", f"Exportado con {len(filas_estado_actual)} periodos.")
+
+    return StreamingResponse(
+        output,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f"attachment; filename={filename}"}
+    )
+
+@app.post("/reportes/exportar-afiliados")
+def exportar_afiliados_bajo_demanda(
+    filtro: AfiliadosFiltroRequest,
+    current_user: Usuario = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    if current_user.rol == RolEnum.GESTOR:
+        raise HTTPException(status_code=403, detail="Acceso denegado para exportación.")
+
+    q = (
+        db.query(DeudaAfiliado, Deudor, Cartera)
+        .join(Deudor, DeudaAfiliado.deudor_id == Deudor.id)
+        .join(Cartera, DeudaAfiliado.cartera_id == Cartera.id)
+    )
+    if current_user.rol == RolEnum.SUPERVISOR:
+        q = q.filter(Cartera.supervisor_id == current_user.id)
+    if filtro.cartera_id:
+        q = q.filter(DeudaAfiliado.cartera_id == filtro.cartera_id)
+    if filtro.ruc:
+        q = q.filter(DeudaAfiliado.ruc == filtro.ruc.strip())
+    if filtro.periodo:
+        per_norm = normalizar_periodo_estricto(filtro.periodo)
+        if per_norm:
+            q = q.filter(DeudaAfiliado.periodo == per_norm)
+
+    filas = []
+    for af, d, c in q.order_by(DeudaAfiliado.ruc.asc(), DeudaAfiliado.periodo.asc()).limit(25000).all():
+        filas.append({
+            "CARTERA": c.nombre_cartera,
+            "RUC": af.ruc,
+            "RAZON_SOCIAL": d.nombre,
+            "PERIODO": af.periodo,
+            "TIPO_DEUDA": af.tipo_deuda or "",
+            "NRO_PLANILLA": af.nro_planilla or "",
+            "DNI_AFILIADO": af.dni or "",
+            "APELLIDOS_Y_NOMBRES": af.nombre_completo or "",
+            "SALARIO": float(af.salario or 0),
+            "FONDO": float(af.fondo or 0),
+            "AFP": float(af.afp or 0),
+            "TOTAL": float(af.total or 0)
+        })
+
+    output = io.BytesIO()
+    with pd.ExcelWriter(output, engine="openpyxl") as writer:
+        pd.DataFrame(filas).to_excel(writer, index=False, sheet_name="Detalle_Afiliados")
+    output.seek(0)
+    filename = f"Detalle_Afiliados_{datetime.now().strftime('%Y%m%d_%H%M%S')}.xlsx"
+    registrar_auditoria(db, current_user.id, "EXPORTAR_AFILIADOS", f"Exportado con {len(filas)} trabajadores.")
 
     return StreamingResponse(
         output,

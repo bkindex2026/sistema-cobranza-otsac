@@ -51,7 +51,7 @@
                 <div class="flex justify-between items-center">
                     <div>
                         <h2 class="text-3xl font-black uppercase text-slate-800 tracking-tighter">Monitor de Cartera</h2>
-                        <p class="text-slate-400 text-xs font-bold uppercase">Empresas Asignadas, Desglose Mensual y Scoring</p>
+                        <p class="text-slate-400 text-xs font-bold uppercase">Empresas Asignadas, Contactabilidad AFPNET, Desglose Mensual y Scoring</p>
                     </div>
                     <div class="flex gap-3">
                         <select id="filtro-cartera-select" onchange="cargarDeudores()" class="p-3 bg-white border border-slate-200 rounded-xl font-bold text-xs"></select>
@@ -64,7 +64,7 @@
                         <thead class="bg-slate-50 text-slate-400 uppercase text-[10px] font-black">
                             <tr>
                                 <th class="p-4">Ranking</th>
-                                <th class="p-4">RUC / Empresa</th>
+                                <th class="p-4">RUC / Empresa / Rep. Legal</th>
                                 <th class="p-4 text-right">Deuda AFP</th>
                                 <th class="p-4 text-right text-blue-600">Honorarios GA</th>
                                 <th class="p-4">Estado</th>
@@ -76,9 +76,12 @@
                 </div>
 
                 <div id="ficha-deudor-box" class="hidden space-y-6">
-                    <div class="flex justify-between items-center">
+                    <div class="flex flex-wrap justify-between items-center gap-3">
                         <button onclick="cerrarFicha()" class="text-blue-600 font-black uppercase text-xs">← Volver al listado</button>
-                        <button id="btn-descargar-hist-empresa" onclick="descargarHistorialEmpresaActual()" class="hidden px-4 py-2 bg-emerald-600 text-white rounded-xl text-[10px] font-black uppercase hover:bg-emerald-700">Descargar Historial Empresa (.xlsx)</button>
+                        <div class="flex gap-2">
+                            <button id="btn-descargar-afiliados-empresa" onclick="descargarAfiliadosEmpresaActual()" class="hidden px-4 py-2 bg-indigo-600 text-white rounded-xl text-[10px] font-black uppercase hover:bg-indigo-700">Descargar Afiliados (.xlsx)</button>
+                            <button id="btn-descargar-hist-empresa" onclick="descargarHistorialEmpresaActual()" class="hidden px-4 py-2 bg-emerald-600 text-white rounded-xl text-[10px] font-black uppercase hover:bg-emerald-700">Descargar Historial y Scoring (.xlsx)</button>
+                        </div>
                     </div>
 
                     <div class="grid grid-cols-12 gap-6">
@@ -92,6 +95,23 @@
                                 <h3 id="ficha-nombre" class="text-2xl font-black text-slate-800 uppercase mt-2"></h3>
                                 <p id="ficha-ruc" class="text-xs font-bold text-slate-400 mt-1"></p>
                                 <p id="ficha-scoring-resumen" class="text-xs font-bold text-slate-500 mt-2"></p>
+
+                                <!-- BLOQUE REPRESENTANTE LEGAL, CONTACTOS Y CORREOS -->
+                                <div class="mt-5 p-4 bg-slate-50 rounded-2xl border border-slate-200 space-y-2 text-xs">
+                                    <div>
+                                        <span class="text-[10px] font-black uppercase text-slate-400 block">Representante Legal:</span>
+                                        <span id="ficha-rep-legal" class="font-black text-slate-800">Sin datos AFPNET cargados</span>
+                                    </div>
+                                    <div id="box-contactos-extra" class="hidden">
+                                        <span class="text-[10px] font-black uppercase text-slate-400 block">Administrador / Contacto:</span>
+                                        <span id="ficha-contactos-extra" class="font-bold text-slate-600 text-[11px]"></span>
+                                    </div>
+                                    <div>
+                                        <span class="text-[10px] font-black uppercase text-slate-400 block">Correos Electrónicos:</span>
+                                        <div id="ficha-correos" class="flex flex-wrap gap-2 mt-1"></div>
+                                    </div>
+                                </div>
+
                                 <div class="grid grid-cols-2 gap-4 mt-6 pt-6 border-t border-slate-100">
                                     <div><p class="text-[10px] text-slate-400 uppercase font-black">Deuda Activa AFP</p><p id="ficha-deuda" class="text-xl font-black text-slate-800"></p></div>
                                     <div><p class="text-[10px] text-slate-400 uppercase font-black">Honorarios GA</p><p id="ficha-ga" class="text-xl font-black text-blue-600"></p></div>
@@ -102,6 +122,7 @@
                             <div class="bg-white p-6 rounded-[2rem] shadow-sm border border-slate-100 space-y-4">
                                 <div class="flex justify-between items-center">
                                     <h4 class="text-xs font-black uppercase tracking-widest text-slate-800">Desglose de Periodos (Deuda / Pagos AFP / GA)</h4>
+                                    <span id="ficha-afiliados-count" class="text-[10px] font-black uppercase text-indigo-600"></span>
                                 </div>
                                 <div class="overflow-x-auto">
                                     <table class="w-full text-left text-xs">
@@ -156,97 +177,115 @@
                     <label class="text-xs font-black uppercase">Seleccione Cartera Destino (Para Cargas 1 a 4):</label>
                     <select id="carga-cartera-id" class="p-3 bg-slate-50 border rounded-xl text-xs font-bold"></select>
                 </div>
+
+                <!-- BANNER DE DESCARGA INMEDIATA DE FILAS FALLIDAS -->
+                <div id="banner-fallidas" class="hidden p-5 rounded-[2rem] bg-red-50 border border-red-200 flex justify-between items-center">
+                    <div>
+                        <p id="texto-banner-fallidas" class="text-xs font-black uppercase text-red-700"></p>
+                        <p class="text-[11px] font-bold text-red-600">Descargue el Excel con el número de fila y motivo exacto de cada registro rechazado.</p>
+                    </div>
+                    <button id="btn-descargar-lote-fallido" onclick="descargarUltimoLoteFallido()" class="px-5 py-3 bg-red-600 text-white rounded-xl text-xs font-black uppercase shadow hover:bg-red-700">Descargar Fallidos (.xlsx)</button>
+                </div>
+
                 <div class="grid grid-cols-2 gap-6">
                     <div class="bg-white p-8 rounded-[2rem] border border-slate-100 space-y-3">
                         <h4 class="font-black uppercase text-sm text-blue-600">1. Padrón de Empresas (RUC, Nombre, Tramo)</h4>
+                        <p class="text-[11px] text-slate-400 font-bold">Obligatorio subir primero para habilitar los RUC en la cartera.</p>
                         <input type="file" id="file-padron" accept=".csv,.xlsx" class="text-xs">
                         <button onclick="subirArchivo('padron', 'file-padron', this)" class="px-6 py-3 bg-slate-800 text-white rounded-xl text-xs font-black uppercase">Subir Padrón</button>
                     </div>
                     <div class="bg-white p-8 rounded-[2rem] border border-slate-100 space-y-3">
-                        <h4 class="font-black uppercase text-sm text-blue-600">2. Deuda por Periodos (RUC, Periodo, FONDO, AFP)</h4>
-                        <p class="text-[11px] text-slate-400 font-bold">Concilia cortes anteriores del RUC en esta cartera y conserva historial.</p>
+                        <h4 class="font-black uppercase text-sm text-blue-600">2. Deuda por Afiliados (DETALLE_AFILIADOS)</h4>
+                        <p class="text-[11px] text-slate-400 font-bold">Agrupa Col A (RUC) + Col F (AAAAMM), suma Col S (Fondo) + Col T (AFP) y guarda afiliados.</p>
                         <input type="file" id="file-deuda" accept=".csv,.xlsx" class="text-xs">
-                        <button onclick="subirArchivo('deuda', 'file-deuda', this)" class="px-6 py-3 bg-slate-800 text-white rounded-xl text-xs font-black uppercase">Subir Deuda</button>
+                        <button onclick="subirArchivo('deuda', 'file-deuda', this)" class="px-6 py-3 bg-slate-800 text-white rounded-xl text-xs font-black uppercase">Subir Deuda Afiliados</button>
                     </div>
                     <div class="bg-white p-8 rounded-[2rem] border border-slate-100 space-y-3">
-                        <h4 class="font-black uppercase text-sm text-blue-600">3. Teléfonos AFPNET (Mapeo Columnas T-AN)</h4>
+                        <h4 class="font-black uppercase text-sm text-blue-600">3. Contactos y Teléfonos AFPNET (45 Columnas)</h4>
+                        <p class="text-[11px] text-slate-400 font-bold">Extrae Teléfonos limpios, Rep. Legal (DNI/Nombre/Cargo) y Correos desde DATOS_AFPNET.</p>
                         <input type="file" id="file-afpnet" accept=".csv,.xlsx" class="text-xs">
-                        <button onclick="subirArchivo('afpnet', 'file-afpnet', this)" class="px-6 py-3 bg-slate-800 text-white rounded-xl text-xs font-black uppercase">Subir AFPNET</button>
+                        <button onclick="subirArchivo('afpnet', 'file-afpnet', this)" class="px-6 py-3 bg-slate-800 text-white rounded-xl text-xs font-black uppercase">Subir Datos AFPNET</button>
                     </div>
                     <div class="bg-white p-8 rounded-[2rem] border border-slate-100 space-y-3">
                         <h4 class="font-black uppercase text-sm text-blue-600">4. Historial Masivo Gestiones</h4>
+                        <p class="text-[11px] text-slate-400 font-bold">Col A (RUC), Col B (Cód OTSAC), Col G (Observación).</p>
                         <input type="file" id="file-masiva" accept=".csv,.xlsx" class="text-xs">
                         <button onclick="subirArchivo('masiva', 'file-masiva', this)" class="px-6 py-3 bg-slate-800 text-white rounded-xl text-xs font-black uppercase">Subir Gestiones</button>
                     </div>
                     <div class="bg-emerald-50 p-8 rounded-[2rem] border border-emerald-200 space-y-3">
                         <h4 class="font-black uppercase text-sm text-emerald-700">5. Pagos AFP Acumulativos (Reporte Prima)</h4>
-                        <p class="text-[11px] text-emerald-700 font-bold">Lee Col D (Mes), F (RUC), P (Fondo), Q (AFP), S (Cartera). Descarta ya cargados y suma parciales.</p>
+                        <p class="text-[11px] text-emerald-700 font-bold">Lee Col D (AAAA-MM), F (RUC), P (Fondo), Q (AFP), S (Cartera). Descarta ya cargados.</p>
                         <input type="file" id="file-pagos-afp" accept=".csv,.xlsx" class="text-xs">
                         <button onclick="subirPagosAcumulativos('/cargas/pagos-afp', 'file-pagos-afp', 'Pagos AFP', this)" class="px-6 py-3 bg-emerald-700 text-white rounded-xl text-xs font-black uppercase">Subir Pagos AFP</button>
                     </div>
                     <div class="bg-amber-50 p-8 rounded-[2rem] border border-amber-200 space-y-3">
                         <h4 class="font-black uppercase text-sm text-amber-800">6. Pagos Gastos Administrativos (GA Acumulativo)</h4>
-                        <p class="text-[11px] text-amber-800 font-bold">Columnas: A (RUC), B (Devengue), C (Cartera), D (Monto GA), E (Fecha). Activa PAGO CON GA.</p>
+                        <p class="text-[11px] text-amber-800 font-bold">Columnas: A (RUC), B (AAAA-MM), C (Cartera), D (Monto GA), E (Fecha). Activa PAGO CON GA.</p>
                         <input type="file" id="file-pagos-ga" accept=".csv,.xlsx" class="text-xs">
                         <button onclick="subirPagosAcumulativos('/cargas/pagos-ga', 'file-pagos-ga', 'Pagos GA', this)" class="px-6 py-3 bg-amber-700 text-white rounded-xl text-xs font-black uppercase">Subir Pagos GA</button>
                     </div>
                 </div>
             </section>
 
-            <!-- TAB 3: MOTOR DE REPORTES CON 5 FILTROS COMBINABLES + HISTORIAL MENSUAL -->
+            <!-- TAB 3: MOTOR DE REPORTES, HISTORIAL, AFILIADOS Y FALLIDOS -->
             <section id="tab-reportes" class="tab-section hidden space-y-6">
-                <h2 class="text-3xl font-black uppercase text-slate-800 tracking-tighter">Generador de Informes Personalizados</h2>
-                <div class="bg-white p-8 rounded-[2rem] border border-slate-100 grid grid-cols-3 gap-4">
-                    <div>
-                        <label class="text-[10px] font-black uppercase text-slate-400">1. Fecha Inicio</label>
-                        <input type="datetime-local" id="rep-fec-ini" class="w-full p-3 bg-slate-50 border rounded-xl text-xs font-bold">
-                    </div>
-                    <div>
-                        <label class="text-[10px] font-black uppercase text-slate-400">1B. Fecha Fin</label>
-                        <input type="datetime-local" id="rep-fec-fin" class="w-full p-3 bg-slate-50 border rounded-xl text-xs font-bold">
-                    </div>
-                    <div>
-                        <label class="text-[10px] font-black uppercase text-slate-400">2. Contactabilidad / Teléfono</label>
-                        <select id="rep-contactabilidad" class="w-full p-3 bg-slate-50 border rounded-xl text-xs font-bold">
-                            <option value="">Todos</option>
-                            <option value="EFECTIVO">EFECTIVO</option>
-                            <option value="NO EFECTIVO">NO EFECTIVO</option>
-                            <option value="NO CONTACTADO">NO CONTACTADO</option>
-                        </select>
-                    </div>
-                    <div>
-                        <label class="text-[10px] font-black uppercase text-slate-400">3. Resultado / Código OTSAC</label>
-                        <select id="rep-codigo" class="w-full p-3 bg-slate-50 border rounded-xl text-xs font-bold">
-                            <option value="">Todos los códigos</option>
-                        </select>
-                    </div>
-                    <div>
-                        <label class="text-[10px] font-black uppercase text-slate-400">4. Segmento Deuda / Ranking</label>
-                        <select id="rep-ranking" class="w-full p-3 bg-slate-50 border rounded-xl text-xs font-bold">
-                            <option value="">Todos</option>
-                            <option value="IMPORTANTE">IMPORTANTE (> S/ 5,000)</option>
-                            <option value="MASIVA">MASIVA</option>
-                        </select>
-                    </div>
-                    <div>
-                        <label class="text-[10px] font-black uppercase text-slate-400">5A. Gestor Asignado</label>
-                        <select id="rep-gestor" class="w-full p-3 bg-slate-50 border rounded-xl text-xs font-bold">
-                            <option value="">Todos los Gestores</option>
-                        </select>
-                    </div>
-                    <div class="col-span-3">
-                        <label class="text-[10px] font-black uppercase text-slate-400">5B. Cartera Específica</label>
-                        <select id="rep-cartera" class="w-full p-3 bg-slate-50 border rounded-xl text-xs font-bold">
-                            <option value="">Todas las Carteras</option>
-                        </select>
-                    </div>
-                </div>
-                <button onclick="descargarReporteExcel()" class="px-8 py-4 bg-blue-600 text-white rounded-2xl font-black uppercase text-xs shadow-xl hover:bg-blue-700">Exportar Informe de Gestiones a Excel (.xlsx)</button>
+                <h2 class="text-3xl font-black uppercase text-slate-800 tracking-tighter">Generador de Informes y Auditoría de Archivos</h2>
 
-                <!-- BLOQUE EXPORTACIÓN HISTORIAL DE MESES Y SCORING -->
+                <!-- 1. REPORTE DE GESTIONES -->
+                <div class="bg-white p-8 rounded-[2rem] border border-slate-100 space-y-4">
+                    <h3 class="text-lg font-black uppercase text-slate-800">1. Informe de Gestiones (5 Filtros Combinables)</h3>
+                    <div class="grid grid-cols-3 gap-4">
+                        <div>
+                            <label class="text-[10px] font-black uppercase text-slate-400">Fecha Inicio</label>
+                            <input type="datetime-local" id="rep-fec-ini" class="w-full p-3 bg-slate-50 border rounded-xl text-xs font-bold">
+                        </div>
+                        <div>
+                            <label class="text-[10px] font-black uppercase text-slate-400">Fecha Fin</label>
+                            <input type="datetime-local" id="rep-fec-fin" class="w-full p-3 bg-slate-50 border rounded-xl text-xs font-bold">
+                        </div>
+                        <div>
+                            <label class="text-[10px] font-black uppercase text-slate-400">Contactabilidad</label>
+                            <select id="rep-contactabilidad" class="w-full p-3 bg-slate-50 border rounded-xl text-xs font-bold">
+                                <option value="">Todos</option>
+                                <option value="EFECTIVO">EFECTIVO</option>
+                                <option value="NO EFECTIVO">NO EFECTIVO</option>
+                                <option value="NO CONTACTADO">NO CONTACTADO</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label class="text-[10px] font-black uppercase text-slate-400">Resultado / Código OTSAC</label>
+                            <select id="rep-codigo" class="w-full p-3 bg-slate-50 border rounded-xl text-xs font-bold">
+                                <option value="">Todos los códigos</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label class="text-[10px] font-black uppercase text-slate-400">Segmento Deuda / Ranking</label>
+                            <select id="rep-ranking" class="w-full p-3 bg-slate-50 border rounded-xl text-xs font-bold">
+                                <option value="">Todos</option>
+                                <option value="IMPORTANTE">IMPORTANTE (> S/ 5,000)</option>
+                                <option value="MASIVA">MASIVA</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label class="text-[10px] font-black uppercase text-slate-400">Gestor Asignado</label>
+                            <select id="rep-gestor" class="w-full p-3 bg-slate-50 border rounded-xl text-xs font-bold">
+                                <option value="">Todos los Gestores</option>
+                            </select>
+                        </div>
+                        <div class="col-span-3">
+                            <label class="text-[10px] font-black uppercase text-slate-400">Cartera Específica</label>
+                            <select id="rep-cartera" class="w-full p-3 bg-slate-50 border rounded-xl text-xs font-bold">
+                                <option value="">Todas las Carteras</option>
+                            </select>
+                        </div>
+                    </div>
+                    <button onclick="descargarReporteExcel()" class="px-8 py-4 bg-blue-600 text-white rounded-2xl font-black uppercase text-xs shadow-xl hover:bg-blue-700">Exportar Informe de Gestiones (.xlsx)</button>
+                </div>
+
+                <!-- 2. HISTORIAL DE MESES Y SCORING -->
                 <div class="bg-white p-8 rounded-[2rem] border border-slate-100 space-y-4">
                     <div>
-                        <h3 class="text-lg font-black uppercase text-slate-800">Exportar Historial de Meses, Cortes y Scoring</h3>
+                        <h3 class="text-lg font-black uppercase text-slate-800">2. Historial de Meses, Cortes y Calificación Scoring</h3>
                         <p class="text-[10px] font-bold uppercase text-slate-400">Descarga 3 hojas: Estado por Periodo, Calificación Scoring A/B/C y Bitácora Histórica</p>
                     </div>
                     <div class="grid grid-cols-3 gap-4">
@@ -271,7 +310,63 @@
                             </select>
                         </div>
                     </div>
-                    <button onclick="descargarHistorialGeneral()" class="px-8 py-4 bg-emerald-600 text-white rounded-2xl font-black uppercase text-xs shadow-xl hover:bg-emerald-700">Exportar Historial de Meses y Scoring (.xlsx)</button>
+                    <button onclick="descargarHistorialGeneral()" class="px-8 py-4 bg-emerald-600 text-white rounded-2xl font-black uppercase text-xs shadow-xl hover:bg-emerald-700">Exportar Historial y Scoring (.xlsx)</button>
+                </div>
+
+                <!-- 3. REPORTE ESPECÍFICO DE AFILIADOS BAJO DEMANDA -->
+                <div class="bg-white p-8 rounded-[2rem] border border-slate-100 space-y-4">
+                    <div>
+                        <h3 class="text-lg font-black uppercase text-slate-800">3. Reporte Específico de Afiliados / Trabajadores (Bajo Demanda)</h3>
+                        <p class="text-[10px] font-bold uppercase text-slate-400">Descarga el detalle individual de trabajadores por RUC, Cartera o Periodo (AAAA-MM)</p>
+                    </div>
+                    <div class="grid grid-cols-3 gap-4">
+                        <div>
+                            <label class="text-[10px] font-black uppercase text-slate-400">Cartera</label>
+                            <select id="af-cartera" class="w-full p-3 bg-slate-50 border rounded-xl text-xs font-bold">
+                                <option value="">Todas las Carteras</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label class="text-[10px] font-black uppercase text-slate-400">RUC Empresa</label>
+                            <input type="text" id="af-ruc" placeholder="Ej. 20517122263" class="w-full p-3 bg-slate-50 border rounded-xl text-xs font-bold">
+                        </div>
+                        <div>
+                            <label class="text-[10px] font-black uppercase text-slate-400">Periodo (AAAA-MM)</label>
+                            <input type="text" id="af-periodo" placeholder="Ej. 2011-08" class="w-full p-3 bg-slate-50 border rounded-xl text-xs font-bold">
+                        </div>
+                    </div>
+                    <button onclick="descargarAfiliadosGeneral()" class="px-8 py-4 bg-indigo-600 text-white rounded-2xl font-black uppercase text-xs shadow-xl hover:bg-indigo-700">Descargar Detalle de Afiliados (.xlsx)</button>
+                </div>
+
+                <!-- 4. REPORTE HISTÓRICO DE CARGAS FALLIDAS -->
+                <div class="bg-white p-8 rounded-[2rem] border border-slate-100 space-y-4">
+                    <div>
+                        <h3 class="text-lg font-black uppercase text-red-700">4. Auditoría de Cargas Fallidas (Filas Rechazadas)</h3>
+                        <p class="text-[10px] font-bold uppercase text-slate-400">Consulta histórica de registros rechazados en cualquiera de los 6 motores de carga</p>
+                    </div>
+                    <div class="grid grid-cols-3 gap-4">
+                        <div>
+                            <label class="text-[10px] font-black uppercase text-slate-400">Tipo de Carga</label>
+                            <select id="fall-tipo" class="w-full p-3 bg-slate-50 border rounded-xl text-xs font-bold">
+                                <option value="">Todas las Cargas</option>
+                                <option value="PADRON">1. PADRÓN</option>
+                                <option value="DEUDA_AFILIADOS">2. DEUDA AFILIADOS</option>
+                                <option value="AFPNET_CONTACTOS">3. CONTACTOS AFPNET</option>
+                                <option value="MASIVA">4. GESTIONES MASIVAS</option>
+                                <option value="PAGOS_AFP">5. PAGOS AFP</option>
+                                <option value="PAGOS_GA">6. PAGOS GA</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label class="text-[10px] font-black uppercase text-slate-400">Fecha Inicio</label>
+                            <input type="datetime-local" id="fall-fec-ini" class="w-full p-3 bg-slate-50 border rounded-xl text-xs font-bold">
+                        </div>
+                        <div>
+                            <label class="text-[10px] font-black uppercase text-slate-400">Fecha Fin</label>
+                            <input type="datetime-local" id="fall-fec-fin" class="w-full p-3 bg-slate-50 border rounded-xl text-xs font-bold">
+                        </div>
+                    </div>
+                    <button onclick="descargarFallidasHistorico()" class="px-8 py-4 bg-red-600 text-white rounded-2xl font-black uppercase text-xs shadow-xl hover:bg-red-700">Exportar Reporte de Cargas Fallidas (.xlsx)</button>
                 </div>
             </section>
 
@@ -324,7 +419,7 @@
                 </div>
             </section>
 
-            <!-- TAB 5B: ADMINISTRACIÓN DE EQUIPOS Y CARTERAS (OPCIÓN B COMPLETA) -->
+            <!-- TAB 5B: ADMINISTRACIÓN DE EQUIPOS Y CARTERAS -->
             <section id="tab-admin" class="tab-section hidden space-y-6">
                 <h2 class="text-3xl font-black uppercase text-slate-800 tracking-tighter">Gestión de Equipos y Carteras</h2>
                 <div class="grid grid-cols-2 gap-6">
@@ -358,7 +453,7 @@
                     </div>
                 </div>
 
-                <!-- DIRECTORIO GENERAL DE USUARIOS (OPCIÓN B) -->
+                <!-- DIRECTORIO GENERAL DE USUARIOS -->
                 <div class="bg-white rounded-[2rem] border border-slate-100 overflow-hidden shadow-sm">
                     <div class="p-6 border-b border-slate-100 flex justify-between items-center">
                         <div>
@@ -395,13 +490,14 @@
         let USER_NOMBRE = localStorage.getItem('otsac_nombre') || '';
         let DEUDOR_ACTUAL = null;
         let LISTA_DEUDORES_CACHE = [];
+        let ULTIMO_LOTE_FALLIDO = '';
         const MASTER_ADMIN_EMAIL = 'vtiburcioaliaga@gmail.com';
 
         function notify(msg) {
             const t = document.getElementById('toast');
             t.textContent = msg;
             t.classList.remove('hidden');
-            setTimeout(() => t.classList.add('hidden'), 5500);
+            setTimeout(() => t.classList.add('hidden'), 6000);
         }
 
         async function apiFetch(url, options = {}) {
@@ -451,6 +547,7 @@
                 document.getElementById('btn-nav-auditoria').classList.remove('hidden');
                 document.getElementById('box-asignar-gestor').classList.remove('hidden');
                 document.getElementById('btn-descargar-hist-empresa').classList.remove('hidden');
+                document.getElementById('btn-descargar-afiliados-empresa').classList.remove('hidden');
             }
             if (USER_ROL === 'Supervisor') {
                 document.getElementById('btn-nav-equipo-sup').classList.remove('hidden');
@@ -489,19 +586,19 @@
             const res = await apiFetch('/carteras');
             if (!res.ok) return;
             const carteras = await res.json();
-            const s1 = document.getElementById('filtro-cartera-select');
-            const s2 = document.getElementById('carga-cartera-id');
-            const s3 = document.getElementById('rep-cartera');
-            const s4 = document.getElementById('hist-cartera');
-            s1.innerHTML = '<option value="">Todas mis Carteras</option>';
-            s2.innerHTML = '';
-            s3.innerHTML = '<option value="">Todas las Carteras</option>';
-            s4.innerHTML = '<option value="">Todas las Carteras</option>';
+            const ids = ['filtro-cartera-select', 'rep-cartera', 'hist-cartera', 'af-cartera'];
+            ids.forEach(id => {
+                const el = document.getElementById(id);
+                if (el) el.innerHTML = '<option value="">Todas las Carteras</option>';
+            });
+            const sCarga = document.getElementById('carga-cartera-id');
+            sCarga.innerHTML = '';
             carteras.forEach(c => {
-                s1.innerHTML += `<option value="${c.id}">${c.nombre_cartera}</option>`;
-                s2.innerHTML += `<option value="${c.id}">${c.nombre_cartera}</option>`;
-                s3.innerHTML += `<option value="${c.id}">${c.nombre_cartera}</option>`;
-                s4.innerHTML += `<option value="${c.id}">${c.nombre_cartera}</option>`;
+                ids.forEach(id => {
+                    const el = document.getElementById(id);
+                    if (el) el.innerHTML += `<option value="${c.id}">${c.nombre_cartera}</option>`;
+                });
+                sCarga.innerHTML += `<option value="${c.id}">${c.nombre_cartera}</option>`;
             });
         }
 
@@ -522,9 +619,7 @@
             selRepG.innerHTML = '<option value="">Todos los Gestores</option>';
             selAdmG.innerHTML = '';
             gestores.forEach(g => {
-                if (g.activo) {
-                    selAsig.innerHTML += `<option value="${g.id}">${g.nombre}</option>`;
-                }
+                if (g.activo) selAsig.innerHTML += `<option value="${g.id}">${g.nombre}</option>`;
                 selRepG.innerHTML += `<option value="${g.id}">${g.nombre}</option>`;
                 selAdmG.innerHTML += `<option value="${g.id}">${g.nombre}</option>`;
             });
@@ -678,9 +773,7 @@
         async function resetearClaveUsuario(userId, nombre) {
             const nuevaClave = prompt(`Ingrese la nueva contraseña para ${nombre} (mínimo 6 caracteres):`);
             if (nuevaClave === null) return;
-            if (nuevaClave.trim().length < 6) {
-                return notify('La contraseña debe tener al menos 6 caracteres.');
-            }
+            if (nuevaClave.trim().length < 6) return notify('La contraseña debe tener al menos 6 caracteres.');
             try {
                 const res = await apiFetch(`/usuarios/${userId}/reset-password`, {
                     method: 'PUT',
@@ -708,11 +801,12 @@
             const tbody = document.getElementById('tabla-deudores-body');
             tbody.innerHTML = '';
             LISTA_DEUDORES_CACHE.forEach((d, idx) => {
+                const repTxt = d.rep_legal_nombre ? `<div class="text-[10px] text-slate-400">Rep. Legal: ${d.rep_legal_nombre}</div>` : '';
                 const tr = document.createElement('tr');
                 tr.className = 'hover:bg-blue-50';
                 tr.innerHTML = `
                     <td class="p-4"><span class="px-2 py-1 rounded text-[10px] ${d.puesto_ranking === 'IMPORTANTE' ? 'bg-amber-100 text-amber-700' : 'bg-slate-100 text-slate-600'}">${d.puesto_ranking}</span></td>
-                    <td class="p-4"><div class="text-blue-600">${d.ruc}</div><div class="uppercase">${d.nombre}</div></td>
+                    <td class="p-4"><div class="text-blue-600">${d.ruc}</div><div class="uppercase">${d.nombre}</div>${repTxt}</td>
                     <td class="p-4 text-right">S/ ${Number(d.saldo_total).toFixed(2)}</td>
                     <td class="p-4 text-right text-blue-600">S/ ${Number(d.ga_total_pendiente).toFixed(2)}</td>
                     <td class="p-4 text-[10px] uppercase">${d.contactabilidad}</td>
@@ -734,9 +828,47 @@
             document.getElementById('ficha-deuda').textContent = `S/ ${Number(d.saldo_total).toFixed(2)}`;
             document.getElementById('ficha-ga').textContent = `S/ ${Number(d.ga_total_pendiente).toFixed(2)}`;
 
+            // Representante legal y contactos extra
+            const repBox = document.getElementById('ficha-rep-legal');
+            if (d.rep_legal_nombre || d.rep_legal_dni) {
+                repBox.textContent = `${d.rep_legal_nombre || 'S/N'} | DNI: ${d.rep_legal_dni || 'S/N'} | Cargo: ${d.rep_legal_cargo || 'N/A'}`;
+            } else {
+                repBox.textContent = 'Sin datos de Representante Legal cargados.';
+            }
+
+            const extBox = document.getElementById('box-contactos-extra');
+            const extTxt = document.getElementById('ficha-contactos-extra');
+            if (d.contactos_extra) {
+                extTxt.textContent = d.contactos_extra;
+                extBox.classList.remove('hidden');
+            } else {
+                extBox.classList.add('hidden');
+            }
+
+            // Correos con copiado rápido
+            const correosBox = document.getElementById('ficha-correos');
+            correosBox.innerHTML = '';
+            const listaCorreos = d.correos ? d.correos.split(',').map(x => x.trim()).filter(Boolean) : [];
+            if (listaCorreos.length === 0) {
+                correosBox.innerHTML = '<span class="text-slate-400 text-[11px]">Sin correos registrados.</span>';
+            } else {
+                listaCorreos.forEach(mail => {
+                    const btn = document.createElement('button');
+                    btn.className = 'px-2.5 py-1 bg-white border border-slate-200 rounded-lg text-[11px] font-bold text-blue-700 hover:bg-blue-50';
+                    btn.textContent = mail;
+                    btn.title = 'Clic para copiar correo';
+                    btn.onclick = () => {
+                        navigator.clipboard.writeText(mail);
+                        notify(`Correo copiado: ${mail}`);
+                    };
+                    correosBox.appendChild(btn);
+                });
+            }
+
+            // Teléfonos
             const fonosBox = document.getElementById('ficha-telefonos');
             fonosBox.innerHTML = '';
-            const fonos = d.telefonos ? d.telefonos.split(',') : [];
+            const fonos = d.telefonos ? d.telefonos.split(',').map(x => x.trim()).filter(Boolean) : [];
             if (fonos.length === 0) {
                 fonosBox.innerHTML = '<p class="text-xs text-slate-400">Sin teléfonos AFPNET registrados.</p>';
             } else {
@@ -756,6 +888,7 @@
             const badge = document.getElementById('ficha-scoring-badge');
             const gaBadge = document.getElementById('ficha-ga-badge');
             const resumen = document.getElementById('ficha-scoring-resumen');
+            const afCount = document.getElementById('ficha-afiliados-count');
             const tbody = document.getElementById('ficha-periodos-body');
             badge.textContent = 'Calculando scoring...';
             gaBadge.classList.add('hidden');
@@ -778,6 +911,7 @@
                 }
 
                 resumen.textContent = `Historial en cartera: ${info.meses_pagados} pagados | ${info.meses_parciales} parciales | ${info.meses_en_deuda} en deuda (Total: ${info.meses_totales} meses)`;
+                afCount.textContent = info.total_afiliados > 0 ? `Afiliados registrados: ${info.total_afiliados}` : '';
 
                 if (!info.periodos || info.periodos.length === 0) {
                     tbody.innerHTML = '<tr><td colspan="6" class="p-4 text-center text-slate-400">Sin desglose mensual cargado.</td></tr>';
@@ -915,6 +1049,32 @@
             }
         }
 
+        function mostrarBannerFallidas(loteId, cantidadFallidos, nombreCarga) {
+            const banner = document.getElementById('banner-fallidas');
+            const texto = document.getElementById('texto-banner-fallidas');
+            if (cantidadFallidos > 0 && loteId) {
+                ULTIMO_LOTE_FALLIDO = loteId;
+                texto.textContent = `ATENCIÓN (${nombreCarga}): Se rechazaron ${cantidadFallidos} filas por errores de validación o falta de padrón.`;
+                banner.classList.remove('hidden');
+            } else {
+                ULTIMO_LOTE_FALLIDO = '';
+                banner.classList.add('hidden');
+            }
+        }
+
+        async function descargarUltimoLoteFallido() {
+            if (!ULTIMO_LOTE_FALLIDO) return;
+            const res = await apiFetch(`/cargas/fallidas/${ULTIMO_LOTE_FALLIDO}/excel`);
+            if (res.ok) {
+                const blob = await res.blob();
+                const url = window.URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = `Fallidas_${ULTIMO_LOTE_FALLIDO}.xlsx`;
+                a.click();
+            }
+        }
+
         async function subirArchivo(tipo, inputId, btn) {
             const carteraId = document.getElementById('carga-cartera-id').value;
             if (!carteraId) return notify('Error: No tiene ninguna cartera asignada para cargar datos.');
@@ -936,7 +1096,8 @@
                 });
                 const data = await res.json();
                 if (res.ok) {
-                    notify(`Éxito: ${data.procesados} registros procesados en ${tipo.toUpperCase()}.`);
+                    notify(`Carga ${tipo.toUpperCase()}: ${data.procesados} procesados | ${data.fallidos || 0} fallidos.`);
+                    mostrarBannerFallidas(data.lote_id, data.fallidos || 0, tipo.toUpperCase());
                     fileInput.value = '';
                     await cargarDeudores();
                 } else {
@@ -964,7 +1125,8 @@
                 const res = await apiFetch(endpoint, { method: 'POST', body: fd });
                 const data = await res.json();
                 if (res.ok) {
-                    notify(`${etiqueta}: ${data.nuevos} nuevos aplicados | ${data.omitidos_duplicados} ya registrados omitidos | ${data.omitidos_sin_match} sin cruce.`);
+                    notify(`${etiqueta}: ${data.nuevos} nuevos | ${data.omitidos_duplicados} ya cargados omitidos | ${data.fallidos || 0} fallidos.`);
+                    mostrarBannerFallidas(data.lote_id, data.fallidos || 0, etiqueta.toUpperCase());
                     fileInput.value = '';
                     await cargarDeudores();
                 } else {
@@ -974,6 +1136,30 @@
                 notify('Error de conexión al procesar pagos acumulativos.');
             } finally {
                 if (btn) { btn.disabled = false; btn.textContent = textoOriginal; }
+            }
+        }
+
+        async function descargarBlobPost(endpoint, payload, nombreArchivo, msgOk) {
+            try {
+                const res = await apiFetch(endpoint, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload)
+                });
+                if (res.ok) {
+                    const blob = await res.blob();
+                    const url = window.URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = nombreArchivo;
+                    a.click();
+                    notify(msgOk);
+                } else {
+                    const err = await res.json();
+                    notify(`Error: ${err.detail || 'No se pudo generar el Excel.'}`);
+                }
+            } catch (err) {
+                notify('Error de conexión al exportar archivo Excel.');
             }
         }
 
@@ -987,21 +1173,7 @@
                 gestor_id: document.getElementById('rep-gestor').value ? Number(document.getElementById('rep-gestor').value) : null,
                 cartera_id: document.getElementById('rep-cartera').value ? Number(document.getElementById('rep-cartera').value) : null
             };
-
-            const res = await apiFetch('/reportes/exportar-excel', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(payload)
-            });
-            if (res.ok) {
-                const blob = await res.blob();
-                const url = window.URL.createObjectURL(blob);
-                const a = document.createElement('a');
-                a.href = url;
-                a.download = `Reporte_OTSAC_${Date.now()}.xlsx`;
-                a.click();
-                notify('Reporte Excel descargado.');
-            }
+            await descargarBlobPost('/reportes/exportar-excel', payload, `Reporte_OTSAC_${Date.now()}.xlsx`, 'Reporte Excel de gestiones descargado.');
         }
 
         async function descargarHistorialGeneral() {
@@ -1010,41 +1182,45 @@
                 ruc: document.getElementById('hist-ruc').value.trim() || null,
                 estado_mes: document.getElementById('hist-estado').value || null
             };
-            await ejecutarDescargaHistorial(payload, `Historial_Periodos_Scoring_${Date.now()}.xlsx`);
+            await descargarBlobPost('/reportes/exportar-historial-periodos', payload, `Historial_Periodos_Scoring_${Date.now()}.xlsx`, 'Historial y Scoring descargados.');
         }
 
         async function descargarHistorialEmpresaActual() {
             if (!DEUDOR_ACTUAL) return;
-            const payload = {
-                cartera_id: DEUDOR_ACTUAL.cartera_id,
-                ruc: DEUDOR_ACTUAL.ruc,
-                estado_mes: null
-            };
-            await ejecutarDescargaHistorial(payload, `Historial_${DEUDOR_ACTUAL.ruc}_${Date.now()}.xlsx`);
+            await descargarBlobPost(
+                '/reportes/exportar-historial-periodos',
+                { cartera_id: DEUDOR_ACTUAL.cartera_id, ruc: DEUDOR_ACTUAL.ruc, estado_mes: null },
+                `Historial_${DEUDOR_ACTUAL.ruc}_${Date.now()}.xlsx`,
+                'Historial de empresa descargado.'
+            );
         }
 
-        async function ejecutarDescargaHistorial(payload, nombreArchivo) {
-            try {
-                const res = await apiFetch('/reportes/exportar-historial-periodos', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify(payload)
-                });
-                if (res.ok) {
-                    const blob = await res.blob();
-                    const url = window.URL.createObjectURL(blob);
-                    const a = document.createElement('a');
-                    a.href = url;
-                    a.download = nombreArchivo;
-                    a.click();
-                    notify('Archivo Excel de Historial y Scoring descargado.');
-                } else {
-                    const err = await res.json();
-                    notify(`Error: ${err.detail || 'No se pudo exportar el historial.'}`);
-                }
-            } catch (err) {
-                notify('Error de conexión al exportar historial.');
-            }
+        async function descargarAfiliadosGeneral() {
+            const payload = {
+                cartera_id: document.getElementById('af-cartera').value ? Number(document.getElementById('af-cartera').value) : null,
+                ruc: document.getElementById('af-ruc').value.trim() || null,
+                periodo: document.getElementById('af-periodo').value.trim() || null
+            };
+            await descargarBlobPost('/reportes/exportar-afiliados', payload, `Detalle_Afiliados_${Date.now()}.xlsx`, 'Detalle de afiliados descargado.');
+        }
+
+        async function descargarAfiliadosEmpresaActual() {
+            if (!DEUDOR_ACTUAL) return;
+            await descargarBlobPost(
+                '/reportes/exportar-afiliados',
+                { cartera_id: DEUDOR_ACTUAL.cartera_id, ruc: DEUDOR_ACTUAL.ruc, periodo: null },
+                `Afiliados_${DEUDOR_ACTUAL.ruc}_${Date.now()}.xlsx`,
+                'Detalle de afiliados de la empresa descargado.'
+            );
+        }
+
+        async function descargarFallidasHistorico() {
+            const payload = {
+                tipo_carga: document.getElementById('fall-tipo').value || null,
+                fecha_inicio: document.getElementById('fall-fec-ini').value ? new Date(document.getElementById('fall-fec-ini').value).toISOString() : null,
+                fecha_fin: document.getElementById('fall-fec-fin').value ? new Date(document.getElementById('fall-fec-fin').value).toISOString() : null
+            };
+            await descargarBlobPost('/reportes/exportar-fallidas', payload, `Reporte_Cargas_Fallidas_${Date.now()}.xlsx`, 'Reporte histórico de cargas fallidas descargado.');
         }
 
         async function cargarGestionesAuditoria() {
@@ -1073,9 +1249,7 @@
             const password = document.getElementById('new-u-pass').value;
             const rol = document.getElementById('new-u-rol').value;
 
-            if (!nombre || !email || !password) {
-                return notify('Complete nombre, correo y contraseña.');
-            }
+            if (!nombre || !email || !password) return notify('Complete nombre, correo y contraseña.');
 
             if (btn) { btn.disabled = true; btn.textContent = 'Guardando...'; }
             try {
@@ -1124,9 +1298,7 @@
         async function crearCarteraAdmin(btn) {
             const nombre_cartera = document.getElementById('new-c-nombre').value.trim();
             const supervisor_id = Number(document.getElementById('new-c-sup-id').value);
-            if (!nombre_cartera || !supervisor_id) {
-                return notify('Ingrese el nombre de la cartera y seleccione un Supervisor.');
-            }
+            if (!nombre_cartera || !supervisor_id) return notify('Ingrese el nombre de la cartera y seleccione un Supervisor.');
 
             if (btn) { btn.disabled = true; btn.textContent = 'Creando...'; }
             try {
