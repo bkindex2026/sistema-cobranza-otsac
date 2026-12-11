@@ -31,11 +31,27 @@ from auth import (
 
 Base.metadata.create_all(bind=engine)
 
-app = FastAPI(title="BI System OTSAC - Neon Edition", version="4.0.0")
+app = FastAPI(title="BI System OTSAC - Neon Edition", version="5.0.0")
 
 MASTER_ADMIN_EMAIL = "vtiburcioaliaga@gmail.com"
 ESTADOS_MES_VALIDOS = {"DEUDA", "PAGADO PARCIAL", "PAGADO", "PAGO CON GA"}
 REGEX_PERIODO_VALIDO = re.compile(r"^(19|20)\d{2}-(0[1-9]|1[0-2])$")
+CLASES_GESTION_VALIDAS = {"Llamada", "Visita", "Masiva", "Ajuste"}
+CLASES_GESTOR = {"Llamada", "Visita"}
+
+def get_active_user(
+    current_user: Usuario = Depends(get_current_user),
+    db: Session = Depends(get_db)
+) -> Usuario:
+    ahora = datetime.utcnow()
+    ult = getattr(current_user, "ultima_actividad", None)
+    if ult is None or (ahora - ult).total_seconds() >= 60:
+        try:
+            current_user.ultima_actividad = ahora
+            db.commit()
+        except Exception:
+            db.rollback()
+    return current_user
 
 @app.on_event("startup")
 def crear_admin_inicial():
@@ -74,6 +90,23 @@ CATALOGO_OTSAC = {
     "21": {"desc": "Pide correo reporte deuda", "afp": "46", "tipo": "62", "peso": 90, "efectividad": "EFECTIVO", "visibleGestor": True}
 }
 
+def normalizar_clase_gestion(clase_raw: Optional[str]) -> Optional[str]:
+    if not clase_raw:
+        return None
+    val = clase_raw.strip().lower()
+    mapa = {
+        "llamada": "Llamada",
+        "visita": "Visita",
+        "masiva": "Masiva",
+        "ajuste": "Ajuste"
+    }
+    return mapa.get(val)
+
+def calcular_efectividad_por_clase(clase: str, cat: dict) -> str:
+    if clase in ("Llamada", "Visita"):
+        return cat["efectividad"]
+    return "NO EFECTIVO"
+
 def registrar_auditoria(db: Session, usuario_id: int, accion: str, detalle: str):
     try:
         log = AuditLog(usuario_id=usuario_id, accion=accion, detalle=detalle)
@@ -104,10 +137,6 @@ def limpiar_monto(val) -> float:
         return 0.0
 
 def normalizar_periodo_estricto(val) -> Optional[str]:
-    """
-    Opción B: Convierte formatos inequívocos (201108, 2026-10-01 00:00:00, 2026/10, 2026-10)
-    a 'AAAA-MM' y valida estrictamente con regex. Devuelve None si es inválido o vacío.
-    """
     s = limpiar_texto(val)
     if not s:
         return None
@@ -227,6 +256,15 @@ def serializar_usuario(u: Usuario, db: Session) -> dict:
             .all()
         )
         carteras_nombres = [r[0] for r in rows]
+
+    ult = getattr(u, "ultima_actividad", None)
+    en_linea = False
+    mins_inactivo = None
+    if ult:
+        diff_min = int((datetime.utcnow() - ult).total_seconds() // 60)
+        mins_inactivo = max(0, diff_min)
+        en_linea = diff_min < 5
+
     return {
         "id": u.id,
         "nombre": u.nombre,
@@ -234,6 +272,9 @@ def serializar_usuario(u: Usuario, db: Session) -> dict:
         "rol": u.rol,
         "supervisor_id": u.supervisor_id,
         "activo": bool(getattr(u, "activo", True)),
+        "en_linea": en_linea,
+        "minutos_inactivo": mins_inactivo,
+        "ultima_actividad": ult,
         "carteras": carteras_nombres
     }
 
@@ -241,6 +282,79 @@ def es_cuenta_maestra(u: Usuario) -> bool:
     admin_env = os.getenv("ADMIN_EMAIL", MASTER_ADMIN_EMAIL).lower().strip()
     email_u = (u.email or "").lower().strip()
     return email_u in (MASTER_ADMIN_EMAIL, admin_env)
+
+def calcular_ranking_telefonos(deudor: Deudor, db: Session) -> List[dict]:
+    fonos_lista = [x.strip() for x in (deudor.telefonos or "").split(",") if x.strip()]
+    mapa_origen = {}
+    if getattr(deudor, "telefonos_detalle", None):
+        for item in deudor.telefonos_detalle.split("|"):
+            item = item.strip()
+            if ":" in item:
+                tel_k, orig_v = item.split(":", 1)
+                mapa_origen[tel_k.strip()] = orig_v.strip()
+
+    llamadas = (
+        db.query(Gestion)
+        .filter(
+            Gestion.deudor_id == deudor.id,
+            Gestion.canal == "Llamada",
+            Gestion.telefono_marcado.isnot(None)
+        )
+        .all()
+    )
+
+    stats = {}
+    for tel in fonos_lista:
+        stats[tel] = {
+            "telefono": tel,
+            "origen_contacto": mapa_origen.get(tel),
+            "total_llamadas": 0,
+            "llamadas_efectivas": 0,
+            "mejor_peso": 9999,
+            "mejor_resultado": None
+        }
+
+    for g in llamadas:
+        t = (g.telefono_marcado or "").strip()
+        if not t:
+            continue
+        if t not in stats:
+            stats[t] = {
+                "telefono": t,
+                "origen_contacto": mapa_origen.get(t) or g.contacto_telefono_nuevo,
+                "total_llamadas": 0,
+                "llamadas_efectivas": 0,
+                "mejor_peso": 9999,
+                "mejor_resultado": None
+            }
+        stats[t]["total_llamadas"] += 1
+        cat = CATALOGO_OTSAC.get(g.codigo_otsac)
+        peso = cat["peso"] if cat else 9999
+        desc = f"{g.codigo_otsac} - {cat['desc']}" if cat else g.codigo_otsac
+        if g.efectividad == "EFECTIVO":
+            stats[t]["llamadas_efectivas"] += 1
+            if peso < stats[t]["mejor_peso"]:
+                stats[t]["mejor_peso"] = peso
+                stats[t]["mejor_resultado"] = desc
+        elif stats[t]["mejor_resultado"] is None:
+            stats[t]["mejor_resultado"] = desc
+
+    ordenados = sorted(
+        stats.values(),
+        key=lambda x: (-x["llamadas_efectivas"], x["mejor_peso"], -x["total_llamadas"])
+    )
+
+    for idx, item in enumerate(ordenados):
+        if item["llamadas_efectivas"] > 0 and idx == 0:
+            item["etiqueta_efectividad"] = "MÁS EFECTIVO"
+        elif item["llamadas_efectivas"] > 0:
+            item["etiqueta_efectividad"] = f"EFECTIVO ({item['llamadas_efectivas']})"
+        elif item["total_llamadas"] > 0:
+            item["etiqueta_efectividad"] = "SIN CONTACTO"
+        else:
+            item["etiqueta_efectividad"] = "SIN GESTIONES"
+
+    return ordenados
 
 # ------------------------------------------------------------------------------
 # SERVIR INTERFAZ WEB PRINCIPAL (index.html)
@@ -263,6 +377,9 @@ def login(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depend
     if not getattr(usuario, "activo", True):
         raise HTTPException(status_code=403, detail="Usuario inactivo. Contacte al Administrador.")
 
+    usuario.ultima_actividad = datetime.utcnow()
+    db.commit()
+
     access_token = create_access_token(
         data={"user_id": usuario.id, "email": usuario.email, "rol": usuario.rol.value}
     )
@@ -276,7 +393,7 @@ def login(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depend
     }
 
 @app.get("/catalogo-otsac")
-def obtener_catalogo(current_user: Usuario = Depends(get_current_user)):
+def obtener_catalogo(current_user: Usuario = Depends(get_active_user)):
     if current_user.rol == RolEnum.GESTOR:
         return {k: v for k, v in CATALOGO_OTSAC.items() if v["visibleGestor"]}
     return CATALOGO_OTSAC
@@ -285,7 +402,7 @@ def obtener_catalogo(current_user: Usuario = Depends(get_current_user)):
 # USUARIOS Y JERARQUÍA
 # ------------------------------------------------------------------------------
 @app.get("/usuarios", response_model=List[UsuarioOut])
-def listar_usuarios(current_user: Usuario = Depends(get_current_user), db: Session = Depends(get_db)):
+def listar_usuarios(current_user: Usuario = Depends(get_active_user), db: Session = Depends(get_db)):
     if current_user.rol == RolEnum.ADMINISTRADOR:
         usuarios = db.query(Usuario).order_by(Usuario.id.asc()).all()
         return [serializar_usuario(u, db) for u in usuarios]
@@ -303,7 +420,7 @@ def listar_usuarios(current_user: Usuario = Depends(get_current_user), db: Sessi
 @app.post("/usuarios", response_model=UsuarioOut, status_code=status.HTTP_201_CREATED)
 def crear_usuario(
     usuario_in: UsuarioCreate,
-    current_user: Usuario = Depends(get_current_user),
+    current_user: Usuario = Depends(get_active_user),
     db: Session = Depends(get_db)
 ):
     if current_user.rol != RolEnum.ADMINISTRADOR:
@@ -329,7 +446,7 @@ def crear_usuario(
 def asignar_gestor_a_supervisor(
     gestor_id: int,
     supervisor_id: int,
-    current_user: Usuario = Depends(get_current_user),
+    current_user: Usuario = Depends(get_active_user),
     db: Session = Depends(get_db)
 ):
     if current_user.rol != RolEnum.ADMINISTRADOR:
@@ -348,7 +465,7 @@ def asignar_gestor_a_supervisor(
 def actualizar_rol_usuario(
     usuario_id: int,
     payload: UsuarioRolUpdate,
-    current_user: Usuario = Depends(get_current_user),
+    current_user: Usuario = Depends(get_active_user),
     db: Session = Depends(get_db)
 ):
     if current_user.rol != RolEnum.ADMINISTRADOR:
@@ -370,7 +487,7 @@ def actualizar_rol_usuario(
 @app.put("/usuarios/{usuario_id}/estado", response_model=UsuarioOut)
 def alternar_estado_usuario(
     usuario_id: int,
-    current_user: Usuario = Depends(get_current_user),
+    current_user: Usuario = Depends(get_active_user),
     db: Session = Depends(get_db)
 ):
     target = db.query(Usuario).filter(Usuario.id == usuario_id).first()
@@ -397,7 +514,7 @@ def alternar_estado_usuario(
 def resetear_password_usuario(
     usuario_id: int,
     payload: UsuarioPasswordReset,
-    current_user: Usuario = Depends(get_current_user),
+    current_user: Usuario = Depends(get_active_user),
     db: Session = Depends(get_db)
 ):
     target = db.query(Usuario).filter(Usuario.id == usuario_id).first()
@@ -421,7 +538,7 @@ def resetear_password_usuario(
 # CARTERAS
 # ------------------------------------------------------------------------------
 @app.get("/carteras", response_model=List[CarteraOut])
-def listar_carteras(current_user: Usuario = Depends(get_current_user), db: Session = Depends(get_db)):
+def listar_carteras(current_user: Usuario = Depends(get_active_user), db: Session = Depends(get_db)):
     if current_user.rol == RolEnum.ADMINISTRADOR:
         return db.query(Cartera).all()
     elif current_user.rol == RolEnum.SUPERVISOR:
@@ -433,7 +550,7 @@ def listar_carteras(current_user: Usuario = Depends(get_current_user), db: Sessi
 @app.post("/carteras", response_model=CarteraOut, status_code=status.HTTP_201_CREATED)
 def crear_cartera(
     cartera_in: CarteraCreate,
-    current_user: Usuario = Depends(get_current_user),
+    current_user: Usuario = Depends(get_active_user),
     db: Session = Depends(get_db)
 ):
     if current_user.rol not in [RolEnum.ADMINISTRADOR, RolEnum.SUPERVISOR]:
@@ -451,13 +568,13 @@ def crear_cartera(
     return nueva
 
 # ------------------------------------------------------------------------------
-# DEUDORES, DESGLOSE MENSUAL, SCORING Y 6 MOTORES DE CARGA CON REPORTE DE FALLIDOS
+# DEUDORES, DESGLOSE MENSUAL, SCORING, RANKING TELEFÓNICO Y 6 MOTORES DE CARGA
 # ------------------------------------------------------------------------------
 @app.get("/deudores", response_model=List[DeudorOut])
 def listar_deudores(
     cartera_id: Optional[int] = None,
     search: Optional[str] = None,
-    current_user: Usuario = Depends(get_current_user),
+    current_user: Usuario = Depends(get_active_user),
     db: Session = Depends(get_db)
 ):
     query = db.query(Deudor).join(Cartera, Deudor.cartera_id == Cartera.id)
@@ -477,7 +594,7 @@ def listar_deudores(
 @app.get("/deudores/{deudor_id}/periodos-y-scoring", response_model=ScoringEmpresaOut)
 def obtener_periodos_y_scoring(
     deudor_id: int,
-    current_user: Usuario = Depends(get_current_user),
+    current_user: Usuario = Depends(get_active_user),
     db: Session = Depends(get_db)
 ):
     deudor = db.query(Deudor).filter(Deudor.id == deudor_id).first()
@@ -495,6 +612,7 @@ def obtener_periodos_y_scoring(
         .all()
     )
     total_afiliados = db.query(DeudaAfiliado).filter(DeudaAfiliado.deudor_id == deudor.id).count()
+    telefonos_ranking = calcular_ranking_telefonos(deudor, db)
 
     tot = len(periodos)
     pagados = sum(1 for p in periodos if p.estado_mes in ("PAGADO", "PAGO CON GA"))
@@ -529,14 +647,15 @@ def obtener_periodos_y_scoring(
         "meses_parciales": parciales,
         "meses_con_ga": con_ga,
         "total_afiliados": total_afiliados,
-        "periodos": periodos
+        "periodos": periodos,
+        "telefonos_ranking": telefonos_ranking
     }
 
 @app.put("/deudores/periodos/{periodo_id}/estado", response_model=DeudaDetalleOut)
 def cambiar_estado_periodo_manual(
     periodo_id: int,
     payload: CambioEstadoMesRequest,
-    current_user: Usuario = Depends(get_current_user),
+    current_user: Usuario = Depends(get_active_user),
     db: Session = Depends(get_db)
 ):
     if current_user.rol not in [RolEnum.ADMINISTRADOR, RolEnum.SUPERVISOR]:
@@ -578,7 +697,7 @@ def cambiar_estado_periodo_manual(
 def asignar_deudor_a_gestor(
     deudor_id: int,
     payload: AsignarDeudorRequest,
-    current_user: Usuario = Depends(get_current_user),
+    current_user: Usuario = Depends(get_active_user),
     db: Session = Depends(get_db)
 ):
     if current_user.rol not in [RolEnum.ADMINISTRADOR, RolEnum.SUPERVISOR]:
@@ -598,7 +717,7 @@ def carga_turbo_otsac(
     cartera_id: int,
     tipo: str,
     file: UploadFile = File(...),
-    current_user: Usuario = Depends(get_current_user),
+    current_user: Usuario = Depends(get_active_user),
     db: Session = Depends(get_db)
 ):
     cartera = db.query(Cartera).filter(Cartera.id == cartera_id).first()
@@ -616,15 +735,11 @@ def carga_turbo_otsac(
         procesados = 0
         fallidos = 0
 
-        # Pre-cargar mapa de RUC existentes en esta cartera para velocidad O(1)
         deudores_cartera = db.query(Deudor).filter(Deudor.cartera_id == cartera_id).all()
         mapa_deudores = {d.ruc.strip(): d for d in deudores_cartera}
 
         # ======================================================================
         # MOTOR 2: DEUDA CONSOLIDADA DESDE REPORTE DE AFILIADOS (DETALLE_AFILIADOS)
-        # Col A[0]=RUC, Col E[4]=DESCR_TIP_DEU, Col F[5]=PERIODO_DEVENGUE (AAAAMM),
-        # Col H[7]=PLANILLA, Col I[8]=DNI, Col K-M[10-12]=APELLIDOS/NOMBRES,
-        # Col R[17]=SALARIO, Col S[18]=FONDO, Col T[19]=AFP
         # ======================================================================
         if tipo == "deuda":
             agrupado_por_ruc = {}
@@ -699,7 +814,6 @@ def carga_turbo_otsac(
                 )
                 mapa_existentes = {e.periodo: e for e in existentes}
 
-                # Instantánea de corte previo y conciliación de periodos ausentes solo para este RUC en esta cartera
                 for e in existentes:
                     registrar_historial_mes(db, e, "CIERRE_CORTE")
                     if e.periodo not in periodos_nuevos and e.estado_mes in ("DEUDA", "PAGADO PARCIAL"):
@@ -707,7 +821,6 @@ def carga_turbo_otsac(
                         e.fecha_ultima_actualizacion = datetime.utcnow()
                         registrar_historial_mes(db, e, "CONCILIADO_PAGADO_CORTE")
 
-                # Reemplazar detalle de afiliados vigentes de este RUC en esta cartera
                 db.query(DeudaAfiliado).filter(
                     DeudaAfiliado.deudor_id == deudor.id,
                     DeudaAfiliado.cartera_id == cartera_id
@@ -762,7 +875,7 @@ def carga_turbo_otsac(
             return {"status": "éxito", "tipo": tipo, "procesados": procesados, "fallidos": fallidos, "lote_id": lote_id}
 
         # ======================================================================
-        # MOTOR 1 (PADRÓN), MOTOR 3 (CONTACTOS AFPNET 45 COLS), MOTOR 4 (MASIVA)
+        # MOTOR 1 (PADRÓN), MOTOR 3 (CONTACTOS AFPNET 45 COLS), MOTOR 4 (MASIVA/AJUSTE)
         # ======================================================================
         for idx_row, row in df.iterrows():
             fila_excel = idx_row + 2
@@ -798,13 +911,12 @@ def carga_turbo_otsac(
                     fallidos += 1
                     continue
 
-                # 1. Teléfonos limpios (Celulares + Fijos con prefijo)
                 fonos_nuevos = []
                 pares_fonos = [
-                    (None, 19), (20, 21),   # Empresa: Celular T[19], Prefijo U[20] + Fijo V[21]
-                    (None, 25), (26, 27),   # Rep Legal: Celular Z[25], Prefijo AA[26] + Fijo AB[27]
-                    (None, 33), (34, 35),   # Adm: Celular AH[33], Prefijo AI[34] + Fijo AJ[35]
-                    (None, 40), (41, 42)    # Contacto: Celular AO[40], Prefijo AP[41] + Fijo AQ[42]
+                    (None, 19), (20, 21),
+                    (None, 25), (26, 27),
+                    (None, 33), (34, 35),
+                    (None, 40), (41, 42)
                 ]
                 for idx_pref, idx_num in pares_fonos:
                     val_num = vals[idx_num] if len(vals) > idx_num else None
@@ -820,7 +932,6 @@ def carga_turbo_otsac(
                             existentes_tel.append(fn)
                     deudor.telefonos = ",".join(existentes_tel)
 
-                # 2. Representante Legal (DNI Col X[23], Nombre Col Y[24], Cargo Col AD[29])
                 rep_dni = limpiar_texto(vals[23]) if len(vals) > 23 else ""
                 rep_nom = limpiar_texto(vals[24]) if len(vals) > 24 else ""
                 rep_car = limpiar_texto(vals[29]) if len(vals) > 29 else ""
@@ -831,7 +942,6 @@ def carga_turbo_otsac(
                 if rep_car:
                     deudor.rep_legal_cargo = rep_car[:100]
 
-                # 3. Administrador (AF[31], AG[32]) y Contacto (AM[38], AN[39], AS[44])
                 extras = []
                 adm_dni = limpiar_texto(vals[31]) if len(vals) > 31 else ""
                 adm_nom = limpiar_texto(vals[32]) if len(vals) > 32 else ""
@@ -847,7 +957,6 @@ def carga_turbo_otsac(
                 if extras:
                     deudor.contactos_extra = " | ".join(extras)
 
-                # 4. Correos Electrónicos deduplicados (AC[28], AK[36], AR[43])
                 correos_exist = [c.strip().lower() for c in (deudor.correos or "").split(",") if c.strip()]
                 for idx_mail in (28, 36, 43):
                     if len(vals) > idx_mail:
@@ -870,16 +979,25 @@ def carga_turbo_otsac(
                     registrar_falla_carga(db, lote_id, "MASIVA", cartera_id, current_user.id, fila_excel, ruc, cod, "Código OTSAC inválido en Columna B")
                     fallidos += 1
                     continue
-                obs = limpiar_texto(vals[6]) if len(vals) > 6 else "Carga Masiva"
+
+                clase_raw = limpiar_texto(vals[2]) if len(vals) > 2 else ""
+                clase_norm = normalizar_clase_gestion(clase_raw)
+                if clase_norm not in ("Masiva", "Ajuste"):
+                    registrar_falla_carga(db, lote_id, "MASIVA", cartera_id, current_user.id, fila_excel, ruc, clase_raw, "Clase inválida en Columna C (debe ser MASIVA o AJUSTE)")
+                    fallidos += 1
+                    continue
+
+                obs = limpiar_texto(vals[6]) if len(vals) > 6 else f"Carga {clase_norm}"
+                # Regla: Masiva y Ajuste siempre son NO EFECTIVO y NO modifican deudor.contactabilidad
                 db.add(Gestion(
                     deudor_id=deudor.id,
                     gestor_id=current_user.id,
                     codigo_otsac=cod,
                     tipo_afp=cat["tipo"],
                     codigo_afp=cat["afp"],
-                    efectividad=cat["efectividad"],
-                    comentario_o_observacion=obs or "Carga Masiva",
-                    canal="Masiva"
+                    efectividad="NO EFECTIVO",
+                    comentario_o_observacion=obs or f"Carga {clase_norm}",
+                    canal=clase_norm
                 ))
                 procesados += 1
 
@@ -896,7 +1014,7 @@ def carga_turbo_otsac(
 @app.post("/cargas/pagos-afp")
 def cargar_pagos_afp_acumulativo(
     file: UploadFile = File(...),
-    current_user: Usuario = Depends(get_current_user),
+    current_user: Usuario = Depends(get_active_user),
     db: Session = Depends(get_db)
 ):
     if current_user.rol not in [RolEnum.ADMINISTRADOR, RolEnum.SUPERVISOR]:
@@ -1042,7 +1160,7 @@ def cargar_pagos_afp_acumulativo(
 @app.post("/cargas/pagos-ga")
 def cargar_pagos_ga_acumulativo(
     file: UploadFile = File(...),
-    current_user: Usuario = Depends(get_current_user),
+    current_user: Usuario = Depends(get_active_user),
     db: Session = Depends(get_db)
 ):
     if current_user.rol not in [RolEnum.ADMINISTRADOR, RolEnum.SUPERVISOR]:
@@ -1179,7 +1297,7 @@ def cargar_pagos_ga_acumulativo(
 @app.get("/cargas/fallidas/{lote_id}/excel")
 def descargar_fallidas_por_lote(
     lote_id: str,
-    current_user: Usuario = Depends(get_current_user),
+    current_user: Usuario = Depends(get_active_user),
     db: Session = Depends(get_db)
 ):
     if current_user.rol == RolEnum.GESTOR:
@@ -1214,7 +1332,7 @@ def descargar_fallidas_por_lote(
 @app.post("/reportes/exportar-fallidas")
 def exportar_fallidas_historico(
     filtro: FallidasFiltroRequest,
-    current_user: Usuario = Depends(get_current_user),
+    current_user: Usuario = Depends(get_active_user),
     db: Session = Depends(get_db)
 ):
     if current_user.rol == RolEnum.GESTOR:
@@ -1253,27 +1371,65 @@ def exportar_fallidas_historico(
     )
 
 # ------------------------------------------------------------------------------
-# GESTIONES Y MONITOR DE AUDITORÍA
+# GESTIONES Y MONITOR DE AUDITORÍA ENRIQUECIDO PARA SUPERVISOR
 # ------------------------------------------------------------------------------
 @app.get("/gestiones", response_model=List[GestionOut])
 def listar_gestiones(
     deudor_id: Optional[int] = None,
-    current_user: Usuario = Depends(get_current_user),
+    gestor_id: Optional[int] = None,
+    clase: Optional[str] = None,
+    current_user: Usuario = Depends(get_active_user),
     db: Session = Depends(get_db)
 ):
-    query = db.query(Gestion).join(Deudor, Gestion.deudor_id == Deudor.id).join(Cartera, Deudor.cartera_id == Cartera.id)
+    query = (
+        db.query(Gestion, Deudor, Usuario)
+        .join(Deudor, Gestion.deudor_id == Deudor.id)
+        .join(Cartera, Deudor.cartera_id == Cartera.id)
+        .join(Usuario, Gestion.gestor_id == Usuario.id)
+    )
     if current_user.rol == RolEnum.SUPERVISOR:
         query = query.filter(Cartera.supervisor_id == current_user.id)
     elif current_user.rol == RolEnum.GESTOR:
         query = query.filter(Gestion.gestor_id == current_user.id)
+
     if deudor_id:
         query = query.filter(Gestion.deudor_id == deudor_id)
-    return query.order_by(Gestion.fec_gestion.desc()).limit(200).all()
+    if gestor_id:
+        query = query.filter(Gestion.gestor_id == gestor_id)
+    if clase:
+        clase_norm = normalizar_clase_gestion(clase)
+        if clase_norm:
+            query = query.filter(Gestion.canal == clase_norm)
+
+    resultados = []
+    for g, d, u in query.order_by(Gestion.fec_gestion.desc()).limit(250).all():
+        resultados.append({
+            "id": g.id,
+            "deudor_id": g.deudor_id,
+            "gestor_id": g.gestor_id,
+            "gestor_nombre": u.nombre,
+            "deudor_ruc": d.ruc,
+            "deudor_nombre": d.nombre,
+            "fec_gestion": g.fec_gestion,
+            "codigo_otsac": g.codigo_otsac,
+            "tipo_afp": g.tipo_afp,
+            "codigo_afp": g.codigo_afp,
+            "efectividad": g.efectividad,
+            "fec_compromiso": g.fec_compromiso,
+            "mto_compromiso": g.mto_compromiso,
+            "comentario_o_observacion": g.comentario_o_observacion,
+            "canal": g.canal,
+            "telefono_marcado": g.telefono_marcado,
+            "contacto_telefono_nuevo": getattr(g, "contacto_telefono_nuevo", None),
+            "sms_texto": g.sms_texto,
+            "call_audio_url": g.call_audio_url
+        })
+    return resultados
 
 @app.post("/gestiones", response_model=GestionOut, status_code=status.HTTP_201_CREATED)
 def registrar_gestion(
     gestion_in: GestionCreate,
-    current_user: Usuario = Depends(get_current_user),
+    current_user: Usuario = Depends(get_active_user),
     db: Session = Depends(get_db)
 ):
     deudor = db.query(Deudor).filter(Deudor.id == gestion_in.deudor_id).first()
@@ -1284,9 +1440,40 @@ def registrar_gestion(
     if current_user.rol == RolEnum.SUPERVISOR and deudor.cartera.supervisor_id != current_user.id:
         raise HTTPException(status_code=403, detail="Empresa fuera de sus carteras.")
 
+    clase_norm = normalizar_clase_gestion(gestion_in.canal)
+    if not clase_norm or clase_norm not in CLASES_GESTION_VALIDAS:
+        raise HTTPException(status_code=400, detail="Clase de gestión inválida (Llamada, Visita, Masiva o Ajuste).")
+
+    if current_user.rol == RolEnum.GESTOR and clase_norm not in CLASES_GESTOR:
+        raise HTTPException(status_code=403, detail="Los Gestores solo pueden registrar gestiones de clase Llamada o Visita.")
+
     cat = CATALOGO_OTSAC.get(gestion_in.codigo_otsac)
     if not cat:
         raise HTTPException(status_code=400, detail="Código OTSAC inválido.")
+
+    tel_limpio = (gestion_in.telefono_marcado or "").strip()
+    digitos_tel = re.sub(r"\D", "", tel_limpio)
+
+    if clase_norm == "Llamada" and len(digitos_tel) < 6:
+        raise HTTPException(status_code=400, detail="Para gestiones de clase Llamada es obligatorio indicar un teléfono válido.")
+
+    contacto_nuevo = (gestion_in.contacto_telefono_nuevo or "").strip()
+    if tel_limpio:
+        fonos_existentes = [x.strip() for x in (deudor.telefonos or "").split(",") if x.strip()]
+        if tel_limpio not in fonos_existentes:
+            if not contacto_nuevo:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Este teléfono es nuevo en la empresa: debe indicar obligatoriamente qué persona brindó el número."
+                )
+            fonos_existentes.append(tel_limpio)
+            deudor.telefonos = ",".join(fonos_existentes)
+
+            detalles_prev = [x.strip() for x in (deudor.telefonos_detalle or "").split("|") if x.strip()]
+            detalles_prev.append(f"{tel_limpio}: {contacto_nuevo}")
+            deudor.telefonos_detalle = " | ".join(detalles_prev)
+
+    efectividad_final = calcular_efectividad_por_clase(clase_norm, cat)
 
     nueva = Gestion(
         deudor_id=gestion_in.deudor_id,
@@ -1294,23 +1481,48 @@ def registrar_gestion(
         codigo_otsac=gestion_in.codigo_otsac,
         tipo_afp=cat["tipo"],
         codigo_afp=cat["afp"],
-        efectividad=cat["efectividad"],
+        efectividad=efectividad_final,
         fec_compromiso=gestion_in.fec_compromiso,
         mto_compromiso=gestion_in.mto_compromiso,
         comentario_o_observacion=gestion_in.comentario_o_observacion,
-        canal=gestion_in.canal,
-        telefono_marcado=gestion_in.telefono_marcado,
+        canal=clase_norm,
+        telefono_marcado=tel_limpio or None,
+        contacto_telefono_nuevo=contacto_nuevo or None,
         sms_texto=gestion_in.sms_texto,
         sms_id=gestion_in.sms_id,
         call_audio_url=gestion_in.call_audio_url,
         call_duration=gestion_in.call_duration
     )
-    deudor.contactabilidad = cat["efectividad"]
+
+    # Solo Llamada y Visita actualizan la contactabilidad de la empresa; Masiva y Ajuste no la alteran
+    if clase_norm in ("Llamada", "Visita"):
+        deudor.contactabilidad = efectividad_final
+
     db.add(nueva)
     db.commit()
     db.refresh(nueva)
-    registrar_auditoria(db, current_user.id, "GESTION", f"Gestión {nueva.id} (Cód {nueva.codigo_otsac}) en RUC {deudor.ruc}.")
-    return nueva
+    registrar_auditoria(db, current_user.id, "GESTION", f"Gestión {nueva.id} ({clase_norm} - Cód {nueva.codigo_otsac}) en RUC {deudor.ruc}.")
+    return {
+        "id": nueva.id,
+        "deudor_id": nueva.deudor_id,
+        "gestor_id": nueva.gestor_id,
+        "gestor_nombre": current_user.nombre,
+        "deudor_ruc": deudor.ruc,
+        "deudor_nombre": deudor.nombre,
+        "fec_gestion": nueva.fec_gestion,
+        "codigo_otsac": nueva.codigo_otsac,
+        "tipo_afp": nueva.tipo_afp,
+        "codigo_afp": nueva.codigo_afp,
+        "efectividad": nueva.efectividad,
+        "fec_compromiso": nueva.fec_compromiso,
+        "mto_compromiso": nueva.mto_compromiso,
+        "comentario_o_observacion": nueva.comentario_o_observacion,
+        "canal": nueva.canal,
+        "telefono_marcado": nueva.telefono_marcado,
+        "contacto_telefono_nuevo": nueva.contacto_telefono_nuevo,
+        "sms_texto": nueva.sms_texto,
+        "call_audio_url": nueva.call_audio_url
+    }
 
 # ------------------------------------------------------------------------------
 # REPORTES DINÁMICOS: GESTIONES, HISTORIAL/SCORING Y AFILIADOS BAJO DEMANDA
@@ -1318,7 +1530,7 @@ def registrar_gestion(
 @app.post("/reportes/exportar-excel")
 def exportar_reporte_excel(
     filtro: ReporteFiltroRequest,
-    current_user: Usuario = Depends(get_current_user),
+    current_user: Usuario = Depends(get_active_user),
     db: Session = Depends(get_db)
 ):
     if current_user.rol == RolEnum.GESTOR:
@@ -1360,6 +1572,9 @@ def exportar_reporte_excel(
             "CORREOS": d.correos or "",
             "TELEFONOS": d.telefonos or "",
             "GESTOR": u.nombre,
+            "CLASE_GESTION": g.canal,
+            "TELEFONO_MARCADO": g.telefono_marcado or "",
+            "ORIGEN_TELEFONO_NUEVO": getattr(g, "contacto_telefono_nuevo", None) or "",
             "FEC_GESTION": g.fec_gestion.strftime("%Y-%m-%d %H:%M:%S") if g.fec_gestion else "",
             "FEC_COMPROMISO": g.fec_compromiso.strftime("%Y-%m-%d") if g.fec_compromiso else "N/A",
             "TIPO_AFP": g.tipo_afp,
@@ -1367,7 +1582,6 @@ def exportar_reporte_excel(
             "MTO_COMPROMISO": float(g.mto_compromiso or 0),
             "COD_OTSAC": g.codigo_otsac,
             "EFECTIVIDAD": g.efectividad,
-            "CANAL": g.canal,
             "AUDIO_VOIP": g.call_audio_url or "",
             "COMENTARIO": g.comentario_o_observacion or ""
         })
@@ -1389,7 +1603,7 @@ def exportar_reporte_excel(
 @app.post("/reportes/exportar-historial-periodos")
 def exportar_historial_periodos(
     filtro: HistorialFiltroRequest,
-    current_user: Usuario = Depends(get_current_user),
+    current_user: Usuario = Depends(get_active_user),
     db: Session = Depends(get_db)
 ):
     if current_user.rol == RolEnum.GESTOR:
@@ -1502,7 +1716,7 @@ def exportar_historial_periodos(
 @app.post("/reportes/exportar-afiliados")
 def exportar_afiliados_bajo_demanda(
     filtro: AfiliadosFiltroRequest,
-    current_user: Usuario = Depends(get_current_user),
+    current_user: Usuario = Depends(get_active_user),
     db: Session = Depends(get_db)
 ):
     if current_user.rol == RolEnum.GESTOR:

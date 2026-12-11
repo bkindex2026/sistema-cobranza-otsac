@@ -29,6 +29,9 @@ class UsuarioOut(BaseModel):
     rol: RolEnum
     supervisor_id: Optional[int] = None
     activo: bool = True
+    en_linea: bool = False
+    minutos_inactivo: Optional[int] = None
+    ultima_actividad: Optional[datetime] = None
     carteras: List[str] = []
 
     class Config:
@@ -72,6 +75,15 @@ class DeudaDetalleOut(BaseModel):
 class CambioEstadoMesRequest(BaseModel):
     estado_mes: str
 
+class TelefonoRankingOut(BaseModel):
+    telefono: str
+    origen_contacto: Optional[str] = None
+    total_llamadas: int = 0
+    llamadas_efectivas: int = 0
+    mejor_peso: int = 9999
+    mejor_resultado: Optional[str] = None
+    etiqueta_efectividad: str = "SIN GESTIONES"
+
 class ScoringEmpresaOut(BaseModel):
     deudor_id: int
     ruc: str
@@ -86,6 +98,7 @@ class ScoringEmpresaOut(BaseModel):
     meses_con_ga: int
     total_afiliados: int = 0
     periodos: List[DeudaDetalleOut] = []
+    telefonos_ranking: List[TelefonoRankingOut] = []
 
 class DeudorOut(BaseModel):
     id: int
@@ -99,6 +112,7 @@ class DeudorOut(BaseModel):
     puesto_ranking: str
     tramo_mora: str
     telefonos: Optional[str] = None
+    telefonos_detalle: Optional[str] = None
     contactabilidad: str
     rep_legal_dni: Optional[str] = None
     rep_legal_nombre: Optional[str] = None
@@ -118,8 +132,9 @@ class GestionCreate(BaseModel):
     fec_compromiso: Optional[datetime] = None
     mto_compromiso: Optional[Decimal] = 0.00
     comentario_o_observacion: Optional[str] = ""
-    canal: Optional[str] = "Llamada"
+    canal: str = "Llamada"
     telefono_marcado: Optional[str] = None
+    contacto_telefono_nuevo: Optional[str] = None
     sms_texto: Optional[str] = None
     sms_id: Optional[str] = None
     call_audio_url: Optional[str] = None
@@ -129,6 +144,9 @@ class GestionOut(BaseModel):
     id: int
     deudor_id: int
     gestor_id: int
+    gestor_nombre: Optional[str] = None
+    deudor_ruc: Optional[str] = None
+    deudor_nombre: Optional[str] = None
     fec_gestion: datetime
     codigo_otsac: str
     tipo_afp: str
@@ -139,6 +157,7 @@ class GestionOut(BaseModel):
     comentario_o_observacion: Optional[str] = None
     canal: str
     telefono_marcado: Optional[str] = None
+    contacto_telefono_nuevo: Optional[str] = None
     sms_texto: Optional[str] = None
     call_audio_url: Optional[str] = None
 

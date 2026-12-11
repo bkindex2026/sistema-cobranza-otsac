@@ -19,6 +19,7 @@ class Usuario(Base):
     rol = Column(SQLEnum(RolEnum), nullable=False, default=RolEnum.GESTOR)
     supervisor_id = Column(Integer, ForeignKey("usuarios.id"), nullable=True)
     activo = Column(Boolean, nullable=False, default=True)
+    ultima_actividad = Column(DateTime, nullable=True)
 
     subordinados = relationship("Usuario", backref="supervisor", remote_side=[id])
     carteras_cargo = relationship("Cartera", back_populates="supervisor")
@@ -52,6 +53,7 @@ class Deudor(Base):
     puesto_ranking = Column(String(50), nullable=False, default="MASIVA")
     tramo_mora = Column(String(120), nullable=False, default="CORRIENTE")
     telefonos = Column(Text, nullable=True)
+    telefonos_detalle = Column(Text, nullable=True)
     contactabilidad = Column(String(50), nullable=False, default="NO CONTACTADO")
 
     rep_legal_dni = Column(String(20), nullable=True)
@@ -186,6 +188,7 @@ class Gestion(Base):
     comentario_o_observacion = Column(Text, nullable=True)
     canal = Column(String(50), nullable=False, default="Llamada")
     telefono_marcado = Column(String(30), nullable=True)
+    contacto_telefono_nuevo = Column(String(150), nullable=True)
 
     sms_texto = Column(Text, nullable=True)
     sms_id = Column(String(100), nullable=True)
