@@ -1240,7 +1240,11 @@
                 });
                 const data = await res.json();
                 if (res.ok) {
-                    notify(`Carga ${tipo.toUpperCase()}: ${data.procesados} procesados | ${data.fallidos || 0} fallidos.`);
+                    if (data.status === 'error_estructura') {
+                        notify(`ERROR DE COLUMNAS (${tipo.toUpperCase()}): ${data.detalle_error}`);
+                    } else {
+                        notify(`Carga ${tipo.toUpperCase()}: ${data.procesados} procesados | ${data.fallidos || 0} fallidos.`);
+                    }
                     mostrarBannerFallidas(data.lote_id, data.fallidos || 0, tipo.toUpperCase());
                     fileInput.value = '';
                     await cargarDeudores();
@@ -1269,7 +1273,11 @@
                 const res = await apiFetch(endpoint, { method: 'POST', body: fd });
                 const data = await res.json();
                 if (res.ok) {
-                    notify(`${etiqueta}: ${data.nuevos} nuevos | ${data.omitidos_duplicados} ya cargados omitidos | ${data.fallidos || 0} fallidos.`);
+                    if (data.status === 'error_estructura') {
+                        notify(`ERROR DE COLUMNAS (${etiqueta.toUpperCase()}): ${data.detalle_error}`);
+                    } else {
+                        notify(`${etiqueta}: ${data.nuevos} nuevos | ${data.omitidos_duplicados} ya cargados omitidos | ${data.fallidos || 0} fallidos.`);
+                    }
                     mostrarBannerFallidas(data.lote_id, data.fallidos || 0, etiqueta.toUpperCase());
                     fileInput.value = '';
                     await cargarDeudores();

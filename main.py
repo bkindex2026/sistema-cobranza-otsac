@@ -2,9 +2,10 @@ import io
 import os
 import re
 import uuid
+import unicodedata
 import pandas as pd
 from decimal import Decimal
-from typing import List, Optional
+from typing import List, Optional, Dict, Tuple
 from datetime import datetime
 from fastapi import FastAPI, Depends, HTTPException, status, UploadFile, File
 from fastapi.security import OAuth2PasswordRequestForm
@@ -31,7 +32,7 @@ from auth import (
 
 Base.metadata.create_all(bind=engine)
 
-app = FastAPI(title="BI System OTSAC - Neon Edition", version="5.0.0")
+app = FastAPI(title="BI System OTSAC - Neon Edition", version="5.1.0")
 
 MASTER_ADMIN_EMAIL = "vtiburcioaliaga@gmail.com"
 ESTADOS_MES_VALIDOS = {"DEUDA", "PAGADO PARCIAL", "PAGADO", "PAGO CON GA"}
@@ -88,6 +89,160 @@ CATALOGO_OTSAC = {
     "19": {"desc": "Mensaje efectivo", "afp": "50", "tipo": "61", "peso": 110, "efectividad": "EFECTIVO", "visibleGestor": True},
     "208": {"desc": "Se envió correo de cobranza", "afp": "208", "tipo": "500", "peso": 375, "efectividad": "NO EFECTIVO", "visibleGestor": False},
     "21": {"desc": "Pide correo reporte deuda", "afp": "46", "tipo": "62", "peso": 90, "efectividad": "EFECTIVO", "visibleGestor": True}
+}
+
+def indice_a_letra_excel(idx: int) -> str:
+    if idx is None or idx < 0:
+        return "?"
+    res = ""
+    n = idx + 1
+    while n > 0:
+        n, rem = divmod(n - 1, 26)
+        res = chr(65 + rem) + res
+    return res
+
+def normalizar_header(texto: str) -> str:
+    s = str(texto or "").strip().upper()
+    s = unicodedata.normalize("NFD", s)
+    s = "".join(ch for ch in s if unicodedata.category(ch) != "Mn")
+    s = re.sub(r"[^A-Z0-9]+", "_", s)
+    return s.strip("_")
+
+def resolver_esquema_hibrido(
+    df: pd.DataFrame,
+    especificacion: Dict[str, dict]
+) -> Tuple[Dict[str, Optional[int]], List[str]]:
+    """
+    Resolución Híbrida (Opción A):
+    1) Detecta si el archivo tiene encabezados conocidos.
+    2) Si tiene encabezados, busca exclusivamente por sinónimos normalizados.
+       Si falta una columna opcional en un recorte, la deja en None (no desplaza índices).
+       Si falta una columna obligatoria, reporta error ERR-COL-01.
+    3) Si el archivo completo carece de encabezados estándar, aplica índices de respaldo.
+    """
+    headers_norm = [normalizar_header(c) for c in df.columns]
+    mapa_sinonimos = {}
+    for campo, cfg in especificacion.items():
+        for sin in cfg.get("sinonimos", []):
+            mapa_sinonimos[normalizar_header(sin)] = campo
+
+    tiene_encabezados = any(h in mapa_sinonimos for h in headers_norm)
+    indices_resueltos: Dict[str, Optional[int]] = {}
+    errores_columnas: List[str] = []
+
+    if tiene_encabezados:
+        for campo, cfg in especificacion.items():
+            sin_norm = [normalizar_header(s) for s in cfg.get("sinonimos", [])]
+            encontrado = None
+            for idx_col, h in enumerate(headers_norm):
+                if h in sin_norm:
+                    encontrado = idx_col
+                    break
+            indices_resueltos[campo] = encontrado
+            if encontrado is None and cfg.get("obligatoria", False):
+                etiqueta = cfg.get("etiqueta", campo)
+                letra_resp = indice_a_letra_excel(cfg.get("fallback_idx", -1))
+                errores_columnas.append(
+                    f"No se encontró la columna obligatoria '{etiqueta}' en los encabezados del archivo (posición estándar: Columna {letra_resp})."
+                )
+    else:
+        num_cols = len(df.columns)
+        for campo, cfg in especificacion.items():
+            fb = cfg.get("fallback_idx")
+            if fb is not None and fb < num_cols:
+                indices_resueltos[campo] = fb
+            else:
+                indices_resueltos[campo] = None
+                if cfg.get("obligatoria", False):
+                    etiqueta = cfg.get("etiqueta", campo)
+                    letra_resp = indice_a_letra_excel(fb if fb is not None else -1)
+                    errores_columnas.append(
+                        f"El archivo no tiene encabezados estándar y carece de la Columna {letra_resp} ({etiqueta})."
+                    )
+
+    return indices_resueltos, errores_columnas
+
+def obtener_valor_celda(vals: list, idx: Optional[int]) -> str:
+    if idx is None or idx < 0 or idx >= len(vals):
+        return ""
+    return limpiar_texto(vals[idx])
+
+def obtener_monto_celda(vals: list, idx: Optional[int]) -> float:
+    if idx is None or idx < 0 or idx >= len(vals):
+        return 0.0
+    return limpiar_monto(vals[idx])
+
+ESQUEMA_MOTOR_1_PADRON = {
+    "ruc": {"sinonimos": ["RUC", "NUM_RUC", "RUC_EMPRESA"], "fallback_idx": 0, "obligatoria": True, "etiqueta": "RUC"},
+    "nombre": {"sinonimos": ["RAZON_SOCIAL", "RAZON SOCIAL", "EMPRESA", "NOMBRE", "NOMBRE_EMPRESA"], "fallback_idx": 1, "obligatoria": True, "etiqueta": "RAZON_SOCIAL"},
+    "tramo": {"sinonimos": ["TRAMO_DE_MORA", "TRAMO DE MORA", "TRAMO_MORA", "TRAMO"], "fallback_idx": 2, "obligatoria": False, "etiqueta": "Tramo de Mora"},
+}
+
+ESQUEMA_MOTOR_2_DEUDA = {
+    "ruc": {"sinonimos": ["RUC", "NUM_RUC"], "fallback_idx": 0, "obligatoria": True, "etiqueta": "RUC"},
+    "tipo_deuda": {"sinonimos": ["DESCR_TIP_DEU", "TIPO_DEUDA", "TIPO_DEU"], "fallback_idx": 4, "obligatoria": False, "etiqueta": "DESCR_TIP_DEU"},
+    "periodo": {"sinonimos": ["PERIODO_DEVENGUE", "DEVENGUE", "PERIODO"], "fallback_idx": 5, "obligatoria": True, "etiqueta": "PERIODO_DEVENGUE"},
+    "planilla": {"sinonimos": ["NRO_PLANILLA", "NUMERO_PLANILLA", "PLANILLA"], "fallback_idx": 7, "obligatoria": False, "etiqueta": "NRO_PLANILLA"},
+    "dni": {"sinonimos": ["DNI", "DOC_IDENTIDAD", "NUM_DOC"], "fallback_idx": 8, "obligatoria": False, "etiqueta": "DNI"},
+    "ap1": {"sinonimos": ["PRIMER_APELLIDO", "APELLIDO_PATERNO"], "fallback_idx": 10, "obligatoria": False, "etiqueta": "PRIMER_APELLIDO"},
+    "ap2": {"sinonimos": ["SEGUNDO_APELLIDO", "APELLIDO_MATERNO"], "fallback_idx": 11, "obligatoria": False, "etiqueta": "SEGUNDO_APELLIDO"},
+    "nombres": {"sinonimos": ["NOMBRES", "NOMBRE"], "fallback_idx": 12, "obligatoria": False, "etiqueta": "NOMBRES"},
+    "salario": {"sinonimos": ["MON_SALARIO", "SALARIO", "REMUNERACION"], "fallback_idx": 17, "obligatoria": False, "etiqueta": "MON_SALARIO"},
+    "fondo": {"sinonimos": ["MON_TOT_FONDO_DEUDA", "FONDO", "MONTO_FONDO", "FONDO_DEUDA"], "fallback_idx": 18, "obligatoria": True, "etiqueta": "MON_TOT_FONDO_DEUDA"},
+    "afp": {"sinonimos": ["NOM_AFP", "AFP", "MONTO_AFP", "MON_AFP"], "fallback_idx": 19, "obligatoria": True, "etiqueta": "NOM_AFP"},
+}
+
+ESQUEMA_MOTOR_3_AFPNET = {
+    "ruc": {"sinonimos": ["RUC", "NUM_RUC"], "fallback_idx": 0, "obligatoria": True, "etiqueta": "Ruc"},
+    "cel_emp": {"sinonimos": ["CELULAR_EMPRESA"], "fallback_idx": 19, "obligatoria": False, "etiqueta": "CELULAR_EMPRESA"},
+    "pref_emp": {"sinonimos": ["PREFIJO_EMPRESA", "PRE_FIJO_EMPRESA"], "fallback_idx": 20, "obligatoria": False, "etiqueta": "PREFIJO_EMPRESA"},
+    "tel_emp": {"sinonimos": ["TELEFONO_EMPRESA"], "fallback_idx": 21, "obligatoria": False, "etiqueta": "Telefono_Empresa"},
+    "rep_dni": {"sinonimos": ["RPTE_LEGAL_NUM_DOC", "REP_LEGAL_NUM_DOC", "DNI_REPRESENTANTE"], "fallback_idx": 23, "obligatoria": False, "etiqueta": "Rpte. Legal Num. Doc."},
+    "rep_nom": {"sinonimos": ["REPRESENTANTE_LEGAL", "RPTE_LEGAL_NOMBRE"], "fallback_idx": 24, "obligatoria": False, "etiqueta": "REPRESENTANTE LEGAL"},
+    "rep_cel": {"sinonimos": ["RPTE_LEGAL_CELULAR"], "fallback_idx": 25, "obligatoria": False, "etiqueta": "Rpte. Legal Celular"},
+    "rep_pref": {"sinonimos": ["RPTE_PRE_FIJO_TELEFONO", "RPTE_PREFIJO_TELEFONO"], "fallback_idx": 26, "obligatoria": False, "etiqueta": "Rpte. Pre_fijo Telefono"},
+    "rep_tel": {"sinonimos": ["RPTE_LEGAL_TELEFONO"], "fallback_idx": 27, "obligatoria": False, "etiqueta": "Rpte. Legal Telefono"},
+    "rep_mail": {"sinonimos": ["RPTE_LEGAL_CORREO"], "fallback_idx": 28, "obligatoria": False, "etiqueta": "Rpte. Legal Correo"},
+    "rep_car": {"sinonimos": ["RPTE_LEGAL_CARGO"], "fallback_idx": 29, "obligatoria": False, "etiqueta": "Rpte. Legal Cargo"},
+    "adm_dni": {"sinonimos": ["ADM_NUM_DOC"], "fallback_idx": 31, "obligatoria": False, "etiqueta": "Adm. Num. Doc."},
+    "adm_nom": {"sinonimos": ["ADMINISTRADOR"], "fallback_idx": 32, "obligatoria": False, "etiqueta": "ADMINISTRADOR"},
+    "adm_cel": {"sinonimos": ["ADM_CELULAR"], "fallback_idx": 33, "obligatoria": False, "etiqueta": "Adm. Celular"},
+    "adm_pref": {"sinonimos": ["ADM_PRE_FIJO_TELEFONO", "ADM_PREFIJO_TELEFONO"], "fallback_idx": 34, "obligatoria": False, "etiqueta": "Adm_pre_fijo Telefono"},
+    "adm_tel": {"sinonimos": ["ADM_TELEFONO"], "fallback_idx": 35, "obligatoria": False, "etiqueta": "Adm. Telefono"},
+    "adm_mail": {"sinonimos": ["ADM_CORREO"], "fallback_idx": 36, "obligatoria": False, "etiqueta": "Adm. Correo"},
+    "con_dni": {"sinonimos": ["CONTACTO_NUM_DOC"], "fallback_idx": 38, "obligatoria": False, "etiqueta": "Contacto_Num_Doc"},
+    "con_nom": {"sinonimos": ["CONTACTO"], "fallback_idx": 39, "obligatoria": False, "etiqueta": "CONTACTO"},
+    "con_cel": {"sinonimos": ["CONTACTO_CELULAR"], "fallback_idx": 40, "obligatoria": False, "etiqueta": "Contacto_Celular"},
+    "con_pref": {"sinonimos": ["CONTACTO_PRE_FIJO_TELEFONO", "CONTACTO_PREFIJO_TELEFONO"], "fallback_idx": 41, "obligatoria": False, "etiqueta": "Contacto_pre_fijo_Telefono"},
+    "con_tel": {"sinonimos": ["CONTACTO_TELEFONO"], "fallback_idx": 42, "obligatoria": False, "etiqueta": "Contacto_Telefono"},
+    "con_mail": {"sinonimos": ["CONTACTO_CORREO"], "fallback_idx": 43, "obligatoria": False, "etiqueta": "Contacto_Correo"},
+    "con_car": {"sinonimos": ["CONTACTO_CARGO"], "fallback_idx": 44, "obligatoria": False, "etiqueta": "Contacto_Cargo"},
+}
+
+ESQUEMA_MOTOR_4_MASIVA = {
+    "ruc": {"sinonimos": ["RUC", "NUM_RUC"], "fallback_idx": 0, "obligatoria": True, "etiqueta": "RUC"},
+    "codigo": {"sinonimos": ["CODIGO_OTSAC", "COD_OTSAC", "CODIGO"], "fallback_idx": 1, "obligatoria": True, "etiqueta": "CODIGO_OTSAC"},
+    "clase": {"sinonimos": ["CLASE", "CLASE_GESTION", "TIPO", "TIPO_GESTION"], "fallback_idx": 2, "obligatoria": True, "etiqueta": "CLASE"},
+    "observacion": {"sinonimos": ["OBSERVACION", "COMENTARIO", "COMENTARIO_O_OBSERVACION", "DETALLE"], "fallback_idx": 6, "obligatoria": False, "etiqueta": "OBSERVACION"},
+}
+
+ESQUEMA_MOTOR_5_PAGOS_AFP = {
+    "planilla": {"sinonimos": ["NUMERO_DE_PLANILLA", "NRO_PLANILLA", "PLANILLA"], "fallback_idx": 2, "obligatoria": False, "etiqueta": "NUMERO DE PLANILLA"},
+    "devengue": {"sinonimos": ["DEVENGUE", "PERIODO_DEVENGUE", "PERIODO"], "fallback_idx": 3, "obligatoria": True, "etiqueta": "DEVENGUE"},
+    "ruc": {"sinonimos": ["RUC", "NUM_RUC"], "fallback_idx": 5, "obligatoria": True, "etiqueta": "RUC"},
+    "ticket": {"sinonimos": ["NUMERO_DE_TICKET", "NRO_TICKET", "TICKET"], "fallback_idx": 7, "obligatoria": False, "etiqueta": "NUMERO DE TICKET"},
+    "fecha_pago": {"sinonimos": ["FECHA_DE_PAGO", "FECHA_PAGO", "FECHA"], "fallback_idx": 14, "obligatoria": False, "etiqueta": "FECHA DE PAGO"},
+    "fondo": {"sinonimos": ["MONTO_PAGADO_FONDO", "FONDO", "MONTO_FONDO"], "fallback_idx": 15, "obligatoria": True, "etiqueta": "MONTO PAGADO FONDO"},
+    "afp": {"sinonimos": ["MONTO_PAGADO_AFP", "AFP", "MONTO_AFP"], "fallback_idx": 16, "obligatoria": True, "etiqueta": "MONTO PAGADO AFP"},
+    "cartera": {"sinonimos": ["CARTERA", "NOMBRE_DE_CARTERA", "NOMBRE_CARTERA"], "fallback_idx": 18, "obligatoria": True, "etiqueta": "CARTERA"},
+}
+
+ESQUEMA_MOTOR_6_PAGOS_GA = {
+    "ruc": {"sinonimos": ["RUC", "NUM_RUC"], "fallback_idx": 0, "obligatoria": True, "etiqueta": "RUC"},
+    "devengue": {"sinonimos": ["DEVENGUE", "PERIODO_DEVENGUE", "PERIODO"], "fallback_idx": 1, "obligatoria": True, "etiqueta": "DEVENGUE"},
+    "cartera": {"sinonimos": ["CARTERA", "NOMBRE_DE_CARTERA", "NOMBRE_CARTERA"], "fallback_idx": 2, "obligatoria": True, "etiqueta": "CARTERA"},
+    "monto_ga": {"sinonimos": ["MONTO_GA", "MONTO", "GA_PAGADO", "IMPORTE_GA"], "fallback_idx": 3, "obligatoria": True, "etiqueta": "MONTO_GA"},
+    "fecha_pago": {"sinonimos": ["FECHA_PAGO", "FECHA_DE_PAGO", "FECHA"], "fallback_idx": 4, "obligatoria": False, "etiqueta": "FECHA_PAGO"},
 }
 
 def normalizar_clase_gestion(clase_raw: Optional[str]) -> Optional[str]:
@@ -174,6 +329,7 @@ def registrar_falla_carga(
     fila_excel: int,
     ruc: str,
     valor_referencia: str,
+    cod_error: str,
     motivo_error: str
 ):
     db.add(CargaFallida(
@@ -184,6 +340,7 @@ def registrar_falla_carga(
         fila_excel=fila_excel,
         ruc=(ruc or "")[:40],
         valor_referencia=(valor_referencia or "")[:150],
+        cod_error=(cod_error or "ERR-GEN-00")[:20],
         motivo_error=motivo_error
     ))
 
@@ -728,10 +885,39 @@ def carga_turbo_otsac(
     if current_user.rol == RolEnum.GESTOR:
         raise HTTPException(status_code=403, detail="Acceso denegado.")
 
-    lote_id = f"{tipo.upper()}-{datetime.now().strftime('%Y%m%d%H%M%S')}-{uuid.uuid4().hex[:6].upper()}"
+    tipo_norm = tipo.strip().lower()
+    esquemas_map = {
+        "padron": ("PADRON", ESQUEMA_MOTOR_1_PADRON),
+        "deuda": ("DEUDA_AFILIADOS", ESQUEMA_MOTOR_2_DEUDA),
+        "afpnet": ("AFPNET_CONTACTOS", ESQUEMA_MOTOR_3_AFPNET),
+        "masiva": ("MASIVA", ESQUEMA_MOTOR_4_MASIVA),
+    }
+    if tipo_norm not in esquemas_map:
+        raise HTTPException(status_code=400, detail="Tipo de carga inválido.")
+
+    tipo_log, esquema_motor = esquemas_map[tipo_norm]
+    lote_id = f"{tipo_norm.upper()}-{datetime.now().strftime('%Y%m%d%H%M%S')}-{uuid.uuid4().hex[:6].upper()}"
 
     try:
         df = leer_dataframe_archivo(file)
+        cols_idx, errores_esquema = resolver_esquema_hibrido(df, esquema_motor)
+        if errores_esquema:
+            for err_msg in errores_esquema:
+                registrar_falla_carga(
+                    db, lote_id, tipo_log, cartera_id, current_user.id,
+                    1, "", "ENCABEZADOS", "ERR-COL-01", err_msg
+                )
+            db.commit()
+            registrar_auditoria(db, current_user.id, f"CARGA_{tipo_log}_ERROR_COL", f"Lote {lote_id}: {errores_esquema[0]}")
+            return {
+                "status": "error_estructura",
+                "tipo": tipo_norm,
+                "procesados": 0,
+                "fallidos": len(errores_esquema),
+                "lote_id": lote_id,
+                "detalle_error": errores_esquema[0]
+            }
+
         procesados = 0
         fallidos = 0
 
@@ -741,50 +927,55 @@ def carga_turbo_otsac(
         # ======================================================================
         # MOTOR 2: DEUDA CONSOLIDADA DESDE REPORTE DE AFILIADOS (DETALLE_AFILIADOS)
         # ======================================================================
-        if tipo == "deuda":
+        if tipo_norm == "deuda":
             agrupado_por_ruc = {}
             afiliados_por_ruc_periodo = {}
             tramo_por_ruc = {}
 
+            letra_ruc = indice_a_letra_excel(cols_idx["ruc"])
+            letra_per = indice_a_letra_excel(cols_idx["periodo"])
+            letra_fon = indice_a_letra_excel(cols_idx["fondo"])
+            letra_afp = indice_a_letra_excel(cols_idx["afp"])
+
             for idx_row, row in df.iterrows():
                 fila_excel = idx_row + 2
                 vals = list(row.values)
-                ruc = limpiar_texto(vals[0]) if len(vals) > 0 else ""
+                ruc = obtener_valor_celda(vals, cols_idx["ruc"])
                 if not ruc or len(ruc) != 11 or not ruc.isdigit():
-                    registrar_falla_carga(db, lote_id, "DEUDA_AFILIADOS", cartera_id, current_user.id, fila_excel, ruc, "", "RUC inválido (debe tener 11 dígitos)")
+                    registrar_falla_carga(db, lote_id, "DEUDA_AFILIADOS", cartera_id, current_user.id, fila_excel, ruc, "", "ERR-RUC-01", f"RUC inválido en Columna {letra_ruc} (debe tener 11 dígitos)")
                     fallidos += 1
                     continue
 
                 if ruc not in mapa_deudores:
-                    registrar_falla_carga(db, lote_id, "DEUDA_AFILIADOS", cartera_id, current_user.id, fila_excel, ruc, "", "RUC no registrado previamente en el Padrón de esta cartera")
+                    registrar_falla_carga(db, lote_id, "DEUDA_AFILIADOS", cartera_id, current_user.id, fila_excel, ruc, "", "ERR-RUC-02", "RUC no registrado previamente en el Padrón de esta cartera")
                     fallidos += 1
                     continue
 
-                raw_per = limpiar_texto(vals[5]) if len(vals) > 5 else ""
+                raw_per = obtener_valor_celda(vals, cols_idx["periodo"])
                 periodo = normalizar_periodo_estricto(raw_per)
                 if not periodo:
-                    registrar_falla_carga(db, lote_id, "DEUDA_AFILIADOS", cartera_id, current_user.id, fila_excel, ruc, raw_per, "Formato de mes inválido en Columna F (debe ser AAAAMM o AAAA-MM)")
+                    registrar_falla_carga(db, lote_id, "DEUDA_AFILIADOS", cartera_id, current_user.id, fila_excel, ruc, raw_per, "ERR-PER-01", f"Formato de periodo inválido en Columna {letra_per} (debe ser AAAAMM o AAAA-MM)")
                     fallidos += 1
                     continue
 
-                m_fondo = limpiar_monto(vals[18]) if len(vals) > 18 else 0.0
-                m_afp = limpiar_monto(vals[19]) if len(vals) > 19 else 0.0
+                m_fondo = obtener_monto_celda(vals, cols_idx["fondo"])
+                m_afp = obtener_monto_celda(vals, cols_idx["afp"])
                 if (m_fondo + m_afp) <= 0:
-                    registrar_falla_carga(db, lote_id, "DEUDA_AFILIADOS", cartera_id, current_user.id, fila_excel, ruc, periodo, "Monto de Fondo + AFP igual o menor a 0")
+                    registrar_falla_carga(db, lote_id, "DEUDA_AFILIADOS", cartera_id, current_user.id, fila_excel, ruc, periodo, "ERR-MTO-01", f"Monto de Fondo (Col. {letra_fon}) + AFP (Col. {letra_afp}) igual o menor a 0")
                     fallidos += 1
                     continue
 
-                tipo_deuda = limpiar_texto(vals[4]) if len(vals) > 4 else ""
+                tipo_deuda = obtener_valor_celda(vals, cols_idx["tipo_deuda"])
                 if tipo_deuda:
                     tramo_por_ruc[ruc] = tipo_deuda
 
-                planilla = limpiar_texto(vals[7]) if len(vals) > 7 else ""
-                dni_af = limpiar_texto(vals[8]) if len(vals) > 8 else ""
-                ap1 = limpiar_texto(vals[10]) if len(vals) > 10 else ""
-                ap2 = limpiar_texto(vals[11]) if len(vals) > 11 else ""
-                nom = limpiar_texto(vals[12]) if len(vals) > 12 else ""
+                planilla = obtener_valor_celda(vals, cols_idx["planilla"])
+                dni_af = obtener_valor_celda(vals, cols_idx["dni"])
+                ap1 = obtener_valor_celda(vals, cols_idx["ap1"])
+                ap2 = obtener_valor_celda(vals, cols_idx["ap2"])
+                nom = obtener_valor_celda(vals, cols_idx["nombres"])
                 nombre_af = " ".join([x for x in [ap1, ap2, nom] if x]).strip()
-                salario = limpiar_monto(vals[17]) if len(vals) > 17 else 0.0
+                salario = obtener_monto_celda(vals, cols_idx["salario"])
 
                 agrupado_por_ruc.setdefault(ruc, {})
                 agrupado_por_ruc[ruc].setdefault(periodo, {"fondo": 0.0, "afp": 0.0})
@@ -872,30 +1063,33 @@ def carga_turbo_otsac(
 
             db.commit()
             registrar_auditoria(db, current_user.id, "CARGA_DEUDA_AFILIADOS", f"Lote {lote_id}: {procesados} periodos consolidados, {fallidos} filas rechazadas.")
-            return {"status": "éxito", "tipo": tipo, "procesados": procesados, "fallidos": fallidos, "lote_id": lote_id}
+            return {"status": "éxito", "tipo": tipo_norm, "procesados": procesados, "fallidos": fallidos, "lote_id": lote_id}
 
         # ======================================================================
-        # MOTOR 1 (PADRÓN), MOTOR 3 (CONTACTOS AFPNET 45 COLS), MOTOR 4 (MASIVA/AJUSTE)
+        # MOTOR 1 (PADRÓN), MOTOR 3 (CONTACTOS AFPNET), MOTOR 4 (MASIVA/AJUSTE)
         # ======================================================================
+        letra_ruc = indice_a_letra_excel(cols_idx["ruc"])
+
         for idx_row, row in df.iterrows():
             fila_excel = idx_row + 2
             vals = list(row.values)
-            ruc = limpiar_texto(vals[0]) if len(vals) > 0 else ""
+            ruc = obtener_valor_celda(vals, cols_idx["ruc"])
 
             if not ruc or len(ruc) != 11 or not ruc.isdigit():
-                registrar_falla_carga(db, lote_id, tipo.upper(), cartera_id, current_user.id, fila_excel, ruc, "", "RUC inválido (debe tener 11 dígitos)")
+                registrar_falla_carga(db, lote_id, tipo_log, cartera_id, current_user.id, fila_excel, ruc, "", "ERR-RUC-01", f"RUC inválido en Columna {letra_ruc} (debe tener 11 dígitos)")
                 fallidos += 1
                 continue
 
             deudor = mapa_deudores.get(ruc)
 
-            if tipo == "padron":
-                nombre = limpiar_texto(vals[1]) if len(vals) > 1 else ""
+            if tipo_norm == "padron":
+                letra_nom = indice_a_letra_excel(cols_idx["nombre"])
+                nombre = obtener_valor_celda(vals, cols_idx["nombre"])
                 if not nombre:
-                    registrar_falla_carga(db, lote_id, "PADRON", cartera_id, current_user.id, fila_excel, ruc, "", "Razón Social vacía en Columna B")
+                    registrar_falla_carga(db, lote_id, "PADRON", cartera_id, current_user.id, fila_excel, ruc, "", "ERR-TXT-01", f"Razón Social vacía en Columna {letra_nom}")
                     fallidos += 1
                     continue
-                tramo = limpiar_texto(vals[2]) if len(vals) > 2 else "GENERAL"
+                tramo = obtener_valor_celda(vals, cols_idx["tramo"]) or "GENERAL"
                 if not deudor:
                     deudor = Deudor(cartera_id=cartera_id, ruc=ruc, nombre=nombre[:200], tramo_mora=tramo[:120], estado="ACTIVO")
                     db.add(deudor)
@@ -905,20 +1099,26 @@ def carga_turbo_otsac(
                     deudor.tramo_mora = tramo[:120]
                 procesados += 1
 
-            elif tipo == "afpnet":
+            elif tipo_norm == "afpnet":
                 if not deudor:
-                    registrar_falla_carga(db, lote_id, "AFPNET_CONTACTOS", cartera_id, current_user.id, fila_excel, ruc, "", "RUC no registrado en el Padrón de esta cartera")
+                    registrar_falla_carga(db, lote_id, "AFPNET_CONTACTOS", cartera_id, current_user.id, fila_excel, ruc, "", "ERR-RUC-02", "RUC no registrado en el Padrón de esta cartera")
                     fallidos += 1
                     continue
 
                 fonos_nuevos = []
                 pares_fonos = [
-                    (None, 19), (20, 21),
-                    (None, 25), (26, 27),
-                    (None, 33), (34, 35),
-                    (None, 40), (41, 42)
+                    (None, cols_idx["cel_emp"]),
+                    (cols_idx["pref_emp"], cols_idx["tel_emp"]),
+                    (None, cols_idx["rep_cel"]),
+                    (cols_idx["rep_pref"], cols_idx["rep_tel"]),
+                    (None, cols_idx["adm_cel"]),
+                    (cols_idx["adm_pref"], cols_idx["adm_tel"]),
+                    (None, cols_idx["con_cel"]),
+                    (cols_idx["con_pref"], cols_idx["con_tel"]),
                 ]
                 for idx_pref, idx_num in pares_fonos:
+                    if idx_num is None:
+                        continue
                     val_num = vals[idx_num] if len(vals) > idx_num else None
                     val_pref = vals[idx_pref] if (idx_pref is not None and len(vals) > idx_pref) else None
                     tel_limpio = formatear_telefono_afpnet(val_pref, val_num)
@@ -932,9 +1132,9 @@ def carga_turbo_otsac(
                             existentes_tel.append(fn)
                     deudor.telefonos = ",".join(existentes_tel)
 
-                rep_dni = limpiar_texto(vals[23]) if len(vals) > 23 else ""
-                rep_nom = limpiar_texto(vals[24]) if len(vals) > 24 else ""
-                rep_car = limpiar_texto(vals[29]) if len(vals) > 29 else ""
+                rep_dni = obtener_valor_celda(vals, cols_idx["rep_dni"])
+                rep_nom = obtener_valor_celda(vals, cols_idx["rep_nom"])
+                rep_car = obtener_valor_celda(vals, cols_idx["rep_car"])
                 if rep_dni:
                     deudor.rep_legal_dni = rep_dni[:20]
                 if rep_nom:
@@ -943,14 +1143,14 @@ def carga_turbo_otsac(
                     deudor.rep_legal_cargo = rep_car[:100]
 
                 extras = []
-                adm_dni = limpiar_texto(vals[31]) if len(vals) > 31 else ""
-                adm_nom = limpiar_texto(vals[32]) if len(vals) > 32 else ""
+                adm_dni = obtener_valor_celda(vals, cols_idx["adm_dni"])
+                adm_nom = obtener_valor_celda(vals, cols_idx["adm_nom"])
                 if adm_nom and adm_nom.upper() != rep_nom.upper():
                     extras.append(f"ADM: {adm_nom} (DNI: {adm_dni or 'S/N'})")
 
-                con_dni = limpiar_texto(vals[38]) if len(vals) > 38 else ""
-                con_nom = limpiar_texto(vals[39]) if len(vals) > 39 else ""
-                con_car = limpiar_texto(vals[44]) if len(vals) > 44 else ""
+                con_dni = obtener_valor_celda(vals, cols_idx["con_dni"])
+                con_nom = obtener_valor_celda(vals, cols_idx["con_nom"])
+                con_car = obtener_valor_celda(vals, cols_idx["con_car"])
                 if con_nom and con_nom.upper() not in (rep_nom.upper(), adm_nom.upper()):
                     extras.append(f"CONTACTO ({con_car or 'General'}): {con_nom} (DNI: {con_dni or 'S/N'})")
 
@@ -958,37 +1158,38 @@ def carga_turbo_otsac(
                     deudor.contactos_extra = " | ".join(extras)
 
                 correos_exist = [c.strip().lower() for c in (deudor.correos or "").split(",") if c.strip()]
-                for idx_mail in (28, 36, 43):
-                    if len(vals) > idx_mail:
-                        mail_raw = limpiar_texto(vals[idx_mail]).lower()
-                        if "@" in mail_raw and "." in mail_raw and mail_raw not in correos_exist:
-                            correos_exist.append(mail_raw)
+                for campo_mail in ("rep_mail", "adm_mail", "con_mail"):
+                    mail_raw = obtener_valor_celda(vals, cols_idx[campo_mail]).lower()
+                    if "@" in mail_raw and "." in mail_raw and mail_raw not in correos_exist:
+                        correos_exist.append(mail_raw)
                 if correos_exist:
                     deudor.correos = ", ".join(correos_exist)
 
                 procesados += 1
 
-            elif tipo == "masiva":
+            elif tipo_norm == "masiva":
                 if not deudor:
-                    registrar_falla_carga(db, lote_id, "MASIVA", cartera_id, current_user.id, fila_excel, ruc, "", "RUC no registrado en el Padrón de esta cartera")
+                    registrar_falla_carga(db, lote_id, "MASIVA", cartera_id, current_user.id, fila_excel, ruc, "", "ERR-RUC-02", "RUC no registrado en el Padrón de esta cartera")
                     fallidos += 1
                     continue
-                cod = limpiar_texto(vals[1]) if len(vals) > 1 else ""
+
+                letra_cod = indice_a_letra_excel(cols_idx["codigo"])
+                cod = obtener_valor_celda(vals, cols_idx["codigo"])
                 cat = CATALOGO_OTSAC.get(cod)
                 if not cat:
-                    registrar_falla_carga(db, lote_id, "MASIVA", cartera_id, current_user.id, fila_excel, ruc, cod, "Código OTSAC inválido en Columna B")
+                    registrar_falla_carga(db, lote_id, "MASIVA", cartera_id, current_user.id, fila_excel, ruc, cod, "ERR-CAT-01", f"Código OTSAC inválido en Columna {letra_cod}")
                     fallidos += 1
                     continue
 
-                clase_raw = limpiar_texto(vals[2]) if len(vals) > 2 else ""
+                letra_cla = indice_a_letra_excel(cols_idx["clase"])
+                clase_raw = obtener_valor_celda(vals, cols_idx["clase"])
                 clase_norm = normalizar_clase_gestion(clase_raw)
                 if clase_norm not in ("Masiva", "Ajuste"):
-                    registrar_falla_carga(db, lote_id, "MASIVA", cartera_id, current_user.id, fila_excel, ruc, clase_raw, "Clase inválida en Columna C (debe ser MASIVA o AJUSTE)")
+                    registrar_falla_carga(db, lote_id, "MASIVA", cartera_id, current_user.id, fila_excel, ruc, clase_raw, "ERR-CAT-01", f"Clase inválida en Columna {letra_cla} (debe ser MASIVA o AJUSTE)")
                     fallidos += 1
                     continue
 
-                obs = limpiar_texto(vals[6]) if len(vals) > 6 else f"Carga {clase_norm}"
-                # Regla: Masiva y Ajuste siempre son NO EFECTIVO y NO modifican deudor.contactabilidad
+                obs = obtener_valor_celda(vals, cols_idx["observacion"]) or f"Carga {clase_norm}"
                 db.add(Gestion(
                     deudor_id=deudor.id,
                     gestor_id=current_user.id,
@@ -996,20 +1197,20 @@ def carga_turbo_otsac(
                     tipo_afp=cat["tipo"],
                     codigo_afp=cat["afp"],
                     efectividad="NO EFECTIVO",
-                    comentario_o_observacion=obs or f"Carga {clase_norm}",
+                    comentario_o_observacion=obs,
                     canal=clase_norm
                 ))
                 procesados += 1
 
         db.commit()
-        registrar_auditoria(db, current_user.id, f"CARGA_{tipo.upper()}", f"Lote {lote_id}: {procesados} procesados, {fallidos} fallidos.")
-        return {"status": "éxito", "tipo": tipo, "procesados": procesados, "fallidos": fallidos, "lote_id": lote_id}
+        registrar_auditoria(db, current_user.id, f"CARGA_{tipo_log}", f"Lote {lote_id}: {procesados} procesados, {fallidos} fallidos.")
+        return {"status": "éxito", "tipo": tipo_norm, "procesados": procesados, "fallidos": fallidos, "lote_id": lote_id}
     except Exception as e:
         db.rollback()
         raise HTTPException(status_code=500, detail=f"Error procesando archivo: {str(e)}")
 
 # ------------------------------------------------------------------------------
-# MOTORES DE CARGA ACUMULATIVA DE PAGOS (AFP Y GA) CON VALIDADOR DE MES Y FALLIDOS
+# MOTORES 5 Y 6: PAGOS ACUMULATIVOS (AFP Y GA) CON RESOLUCIÓN HÍBRIDA Y COD_ERROR
 # ------------------------------------------------------------------------------
 @app.post("/cargas/pagos-afp")
 def cargar_pagos_afp_acumulativo(
@@ -1024,8 +1225,31 @@ def cargar_pagos_afp_acumulativo(
 
     try:
         df = leer_dataframe_archivo(file)
+        cols_idx, errores_esquema = resolver_esquema_hibrido(df, ESQUEMA_MOTOR_5_PAGOS_AFP)
+        if errores_esquema:
+            for err_msg in errores_esquema:
+                registrar_falla_carga(
+                    db, lote_id, "PAGOS_AFP", None, current_user.id,
+                    1, "", "ENCABEZADOS", "ERR-COL-01", err_msg
+                )
+            db.commit()
+            return {
+                "status": "error_estructura",
+                "nuevos": 0,
+                "omitidos_duplicados": 0,
+                "fallidos": len(errores_esquema),
+                "lote_id": lote_id,
+                "detalle_error": errores_esquema[0]
+            }
+
         carteras_db = db.query(Cartera).all()
         mapa_carteras = {c.nombre_cartera.strip().upper(): c for c in carteras_db}
+
+        letra_ruc = indice_a_letra_excel(cols_idx["ruc"])
+        letra_dev = indice_a_letra_excel(cols_idx["devengue"])
+        letra_car = indice_a_letra_excel(cols_idx["cartera"])
+        letra_fon = indice_a_letra_excel(cols_idx["fondo"])
+        letra_afp = indice_a_letra_excel(cols_idx["afp"])
 
         nuevos = 0
         omitidos_duplicados = 0
@@ -1036,50 +1260,50 @@ def cargar_pagos_afp_acumulativo(
             fila_excel = idx_row + 2
             vals = list(row.values)
 
-            planilla = limpiar_texto(vals[2]) if len(vals) > 2 else ""
-            raw_dev = limpiar_texto(vals[3]) if len(vals) > 3 else ""
-            ruc = limpiar_texto(vals[5]) if len(vals) > 5 else ""
-            ticket = limpiar_texto(vals[7]) if len(vals) > 7 else ""
-            fecha_pago = limpiar_texto(vals[14]) if len(vals) > 14 else ""
-            m_fondo = limpiar_monto(vals[15]) if len(vals) > 15 else 0.0
-            m_afp = limpiar_monto(vals[16]) if len(vals) > 16 else 0.0
-            cartera_nombre = limpiar_texto(vals[18]).upper() if len(vals) > 18 else ""
+            planilla = obtener_valor_celda(vals, cols_idx["planilla"])
+            raw_dev = obtener_valor_celda(vals, cols_idx["devengue"])
+            ruc = obtener_valor_celda(vals, cols_idx["ruc"])
+            ticket = obtener_valor_celda(vals, cols_idx["ticket"])
+            fecha_pago = obtener_valor_celda(vals, cols_idx["fecha_pago"])
+            m_fondo = obtener_monto_celda(vals, cols_idx["fondo"])
+            m_afp = obtener_monto_celda(vals, cols_idx["afp"])
+            cartera_nombre = obtener_valor_celda(vals, cols_idx["cartera"]).upper()
 
             if not ruc or len(ruc) != 11 or not ruc.isdigit():
-                registrar_falla_carga(db, lote_id, "PAGOS_AFP", None, current_user.id, fila_excel, ruc, raw_dev, "RUC inválido en Columna F")
+                registrar_falla_carga(db, lote_id, "PAGOS_AFP", None, current_user.id, fila_excel, ruc, raw_dev, "ERR-RUC-01", f"RUC inválido en Columna {letra_ruc}")
                 fallidos += 1
                 continue
 
             devengue = normalizar_periodo_estricto(raw_dev)
             if not devengue:
-                registrar_falla_carga(db, lote_id, "PAGOS_AFP", None, current_user.id, fila_excel, ruc, raw_dev, "Formato de Devengue inválido en Columna D (debe ser AAAA-MM)")
+                registrar_falla_carga(db, lote_id, "PAGOS_AFP", None, current_user.id, fila_excel, ruc, raw_dev, "ERR-PER-01", f"Formato de Devengue inválido en Columna {letra_dev} (debe ser AAAAMM o AAAA-MM)")
                 fallidos += 1
                 continue
 
             if not cartera_nombre:
-                registrar_falla_carga(db, lote_id, "PAGOS_AFP", None, current_user.id, fila_excel, ruc, devengue, "Falta nombre de Cartera en Columna S")
+                registrar_falla_carga(db, lote_id, "PAGOS_AFP", None, current_user.id, fila_excel, ruc, devengue, "ERR-TXT-01", f"Falta nombre de Cartera en Columna {letra_car}")
                 fallidos += 1
                 continue
 
             cartera = mapa_carteras.get(cartera_nombre)
             if not cartera:
-                registrar_falla_carga(db, lote_id, "PAGOS_AFP", None, current_user.id, fila_excel, ruc, cartera_nombre, f"Cartera '{cartera_nombre}' no existe en el sistema")
+                registrar_falla_carga(db, lote_id, "PAGOS_AFP", None, current_user.id, fila_excel, ruc, cartera_nombre, "ERR-CAR-01", f"Cartera '{cartera_nombre}' no existe en el sistema")
                 fallidos += 1
                 continue
 
             if current_user.rol == RolEnum.SUPERVISOR and cartera.supervisor_id != current_user.id:
-                registrar_falla_carga(db, lote_id, "PAGOS_AFP", cartera.id, current_user.id, fila_excel, ruc, cartera_nombre, "Cartera asignada a otro Supervisor")
+                registrar_falla_carga(db, lote_id, "PAGOS_AFP", cartera.id, current_user.id, fila_excel, ruc, cartera_nombre, "ERR-CAR-01", "Cartera asignada a otro Supervisor")
                 fallidos += 1
                 continue
 
             if (m_fondo + m_afp) <= 0:
-                registrar_falla_carga(db, lote_id, "PAGOS_AFP", cartera.id, current_user.id, fila_excel, ruc, devengue, "Monto pagado Fondo + AFP igual o menor a 0")
+                registrar_falla_carga(db, lote_id, "PAGOS_AFP", cartera.id, current_user.id, fila_excel, ruc, devengue, "ERR-MTO-01", f"Monto pagado Fondo (Col. {letra_fon}) + AFP (Col. {letra_afp}) igual o menor a 0")
                 fallidos += 1
                 continue
 
             deudor = db.query(Deudor).filter(Deudor.cartera_id == cartera.id, Deudor.ruc == ruc).first()
             if not deudor:
-                registrar_falla_carga(db, lote_id, "PAGOS_AFP", cartera.id, current_user.id, fila_excel, ruc, devengue, f"RUC no registrado en cartera '{cartera.nombre_cartera}'")
+                registrar_falla_carga(db, lote_id, "PAGOS_AFP", cartera.id, current_user.id, fila_excel, ruc, devengue, "ERR-RUC-02", f"RUC no registrado en cartera '{cartera.nombre_cartera}'")
                 fallidos += 1
                 continue
 
@@ -1170,8 +1394,30 @@ def cargar_pagos_ga_acumulativo(
 
     try:
         df = leer_dataframe_archivo(file)
+        cols_idx, errores_esquema = resolver_esquema_hibrido(df, ESQUEMA_MOTOR_6_PAGOS_GA)
+        if errores_esquema:
+            for err_msg in errores_esquema:
+                registrar_falla_carga(
+                    db, lote_id, "PAGOS_GA", None, current_user.id,
+                    1, "", "ENCABEZADOS", "ERR-COL-01", err_msg
+                )
+            db.commit()
+            return {
+                "status": "error_estructura",
+                "nuevos": 0,
+                "omitidos_duplicados": 0,
+                "fallidos": len(errores_esquema),
+                "lote_id": lote_id,
+                "detalle_error": errores_esquema[0]
+            }
+
         carteras_db = db.query(Cartera).all()
         mapa_carteras = {c.nombre_cartera.strip().upper(): c for c in carteras_db}
+
+        letra_ruc = indice_a_letra_excel(cols_idx["ruc"])
+        letra_dev = indice_a_letra_excel(cols_idx["devengue"])
+        letra_car = indice_a_letra_excel(cols_idx["cartera"])
+        letra_mto = indice_a_letra_excel(cols_idx["monto_ga"])
 
         nuevos = 0
         omitidos_duplicados = 0
@@ -1182,47 +1428,47 @@ def cargar_pagos_ga_acumulativo(
             fila_excel = idx_row + 2
             vals = list(row.values)
 
-            ruc = limpiar_texto(vals[0]) if len(vals) > 0 else ""
-            raw_dev = limpiar_texto(vals[1]) if len(vals) > 1 else ""
-            cartera_nombre = limpiar_texto(vals[2]).upper() if len(vals) > 2 else ""
-            m_ga = limpiar_monto(vals[3]) if len(vals) > 3 else 0.0
-            fecha_pago = limpiar_texto(vals[4]) if len(vals) > 4 else ""
+            ruc = obtener_valor_celda(vals, cols_idx["ruc"])
+            raw_dev = obtener_valor_celda(vals, cols_idx["devengue"])
+            cartera_nombre = obtener_valor_celda(vals, cols_idx["cartera"]).upper()
+            m_ga = obtener_monto_celda(vals, cols_idx["monto_ga"])
+            fecha_pago = obtener_valor_celda(vals, cols_idx["fecha_pago"])
 
             if not ruc or len(ruc) != 11 or not ruc.isdigit():
-                registrar_falla_carga(db, lote_id, "PAGOS_GA", None, current_user.id, fila_excel, ruc, raw_dev, "RUC inválido en Columna A")
+                registrar_falla_carga(db, lote_id, "PAGOS_GA", None, current_user.id, fila_excel, ruc, raw_dev, "ERR-RUC-01", f"RUC inválido en Columna {letra_ruc}")
                 fallidos += 1
                 continue
 
             devengue = normalizar_periodo_estricto(raw_dev)
             if not devengue:
-                registrar_falla_carga(db, lote_id, "PAGOS_GA", None, current_user.id, fila_excel, ruc, raw_dev, "Formato de Devengue inválido en Columna B (debe ser AAAA-MM)")
+                registrar_falla_carga(db, lote_id, "PAGOS_GA", None, current_user.id, fila_excel, ruc, raw_dev, "ERR-PER-01", f"Formato de Devengue inválido en Columna {letra_dev} (debe ser AAAAMM o AAAA-MM)")
                 fallidos += 1
                 continue
 
             if not cartera_nombre:
-                registrar_falla_carga(db, lote_id, "PAGOS_GA", None, current_user.id, fila_excel, ruc, devengue, "Falta nombre de Cartera en Columna C")
+                registrar_falla_carga(db, lote_id, "PAGOS_GA", None, current_user.id, fila_excel, ruc, devengue, "ERR-TXT-01", f"Falta nombre de Cartera en Columna {letra_car}")
                 fallidos += 1
                 continue
 
             cartera = mapa_carteras.get(cartera_nombre)
             if not cartera:
-                registrar_falla_carga(db, lote_id, "PAGOS_GA", None, current_user.id, fila_excel, ruc, cartera_nombre, f"Cartera '{cartera_nombre}' no existe en el sistema")
+                registrar_falla_carga(db, lote_id, "PAGOS_GA", None, current_user.id, fila_excel, ruc, cartera_nombre, "ERR-CAR-01", f"Cartera '{cartera_nombre}' no existe en el sistema")
                 fallidos += 1
                 continue
 
             if current_user.rol == RolEnum.SUPERVISOR and cartera.supervisor_id != current_user.id:
-                registrar_falla_carga(db, lote_id, "PAGOS_GA", cartera.id, current_user.id, fila_excel, ruc, cartera_nombre, "Cartera asignada a otro Supervisor")
+                registrar_falla_carga(db, lote_id, "PAGOS_GA", cartera.id, current_user.id, fila_excel, ruc, cartera_nombre, "ERR-CAR-01", "Cartera asignada a otro Supervisor")
                 fallidos += 1
                 continue
 
             if m_ga <= 0:
-                registrar_falla_carga(db, lote_id, "PAGOS_GA", cartera.id, current_user.id, fila_excel, ruc, devengue, "Monto GA pagado igual o menor a 0 en Columna D")
+                registrar_falla_carga(db, lote_id, "PAGOS_GA", cartera.id, current_user.id, fila_excel, ruc, devengue, "ERR-MTO-01", f"Monto GA pagado igual o menor a 0 en Columna {letra_mto}")
                 fallidos += 1
                 continue
 
             deudor = db.query(Deudor).filter(Deudor.cartera_id == cartera.id, Deudor.ruc == ruc).first()
             if not deudor:
-                registrar_falla_carga(db, lote_id, "PAGOS_GA", cartera.id, current_user.id, fila_excel, ruc, devengue, f"RUC no registrado en cartera '{cartera.nombre_cartera}'")
+                registrar_falla_carga(db, lote_id, "PAGOS_GA", cartera.id, current_user.id, fila_excel, ruc, devengue, "ERR-RUC-02", f"RUC no registrado en cartera '{cartera.nombre_cartera}'")
                 fallidos += 1
                 continue
 
@@ -1292,7 +1538,7 @@ def cargar_pagos_ga_acumulativo(
         raise HTTPException(status_code=500, detail=f"Error procesando Pagos GA: {str(e)}")
 
 # ------------------------------------------------------------------------------
-# DESCARGA DE REPORTE DE CARGAS FALLIDAS (INMEDIATO POR LOTE Y POR FILTRO)
+# DESCARGA DE REPORTE DE CARGAS FALLIDAS (CON COLUMNA COD_ERROR)
 # ------------------------------------------------------------------------------
 @app.get("/cargas/fallidas/{lote_id}/excel")
 def descargar_fallidas_por_lote(
@@ -1315,6 +1561,7 @@ def descargar_fallidas_por_lote(
             "FILA_EXCEL": f.fila_excel,
             "RUC": f.ruc or "",
             "VALOR_OBSERVADO": f.valor_referencia or "",
+            "COD_ERROR": getattr(f, "cod_error", None) or "ERR-GEN-00",
             "MOTIVO_ERROR": f.motivo_error,
             "FECHA_CARGA": f.fecha_registro.strftime("%Y-%m-%d %H:%M:%S") if f.fecha_registro else ""
         })
@@ -1356,6 +1603,7 @@ def exportar_fallidas_historico(
             "FILA_EXCEL": f.fila_excel,
             "RUC": f.ruc or "",
             "VALOR_OBSERVADO": f.valor_referencia or "",
+            "COD_ERROR": getattr(f, "cod_error", None) or "ERR-GEN-00",
             "MOTIVO_ERROR": f.motivo_error
         })
 
@@ -1494,7 +1742,6 @@ def registrar_gestion(
         call_duration=gestion_in.call_duration
     )
 
-    # Solo Llamada y Visita actualizan la contactabilidad de la empresa; Masiva y Ajuste no la alteran
     if clase_norm in ("Llamada", "Visita"):
         deudor.contactabilidad = efectividad_final
 

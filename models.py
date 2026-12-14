@@ -169,6 +169,7 @@ class CargaFallida(Base):
     fila_excel = Column(Integer, nullable=False)
     ruc = Column(String(40), nullable=True)
     valor_referencia = Column(String(150), nullable=True)
+    cod_error = Column(String(20), nullable=True, default="ERR-GEN-00")
     motivo_error = Column(Text, nullable=False)
     fecha_registro = Column(DateTime, default=datetime.utcnow, index=True)
 
